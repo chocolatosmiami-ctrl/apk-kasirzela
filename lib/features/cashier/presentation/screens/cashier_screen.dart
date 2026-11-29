@@ -171,7 +171,10 @@ class _CashierScreenState extends State<CashierScreen>
     _availTimer = null;
     if (!enabled) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _refreshIngredientAvailability();
+      if (mounted) {
+        _refreshIngredientAvailability();
+        unawaited(_loadSettings());
+      }
     });
     _availTimer = Timer.periodic(
         const Duration(seconds: 60), (_) => _refreshIngredientAvailability());

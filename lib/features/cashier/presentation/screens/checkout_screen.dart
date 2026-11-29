@@ -1,3 +1,4 @@
+import '../../../../core/services/checkout_total.dart';
 import '../../../../core/services/checkout_member.dart';
 import '../../../../core/widgets/checkout_member_field.dart';
 import '../widgets/checkout_failure_dialog.dart';
@@ -30,7 +31,27 @@ class CheckoutScreen extends StatefulWidget {
 
 class _CheckoutScreenState extends State<CheckoutScreen> {
   late final CheckoutMemberController _member;
-  void _memberChanged() { if (mounted) setState(() {}); }
+  late final CashierProvider _cashier;
+  void _memberChanged() {
+    if (!mounted) return;
+    final cashier = context.read<CashierProvider>();
+    cashier.setPromoMember(_member.selected);
+    setState(() {
+      if (cashier.memberPromoPercent > 0) {
+        if (_promoCode != null) {
+          _showSnack(
+              'Kode promo dilepas karena Promo Member aktif. Periksa total terbaru.');
+        }
+        _promoCode = null;
+        _promoLabel = null;
+        _promoDiscount = 0;
+        _promoCtrl.clear();
+      }
+      _totalAmount =
+          (cashier.total - _promoDiscount).clamp(0.0, double.infinity);
+    });
+  }
+
   String _paymentMethod = 'cash';
   final _paidCtrl = TextEditingController();
   final _promoCtrl = TextEditingController();
@@ -53,7 +74,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     debugPrint('🖥️ [CHECKOUT] initState');
     // Capture all values immediately in initState
     final cashier = context.read<CashierProvider>();
-    _member = CheckoutMemberController(cart: cashier)..addListener(_memberChanged);
+    _cashier = cashier;
+    cashier.setPromoMember(null, notify: false);
+    _member = CheckoutMemberController(cart: cashier)
+      ..addListener(_memberChanged);
     _totalAmount = cashier.total;
     _cartSnapshot = List<CartItem>.from(cashier.cartItems);
     _orderType = cashier.orderType;
@@ -66,7 +90,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     // BUG 38 FIX: Reset _isProcessing saat screen di-dispose.
     // Mencegah tombol bayar macet jika user tap back di tengah proses.
     _isProcessing = false;
+    _member.removeListener(_memberChanged);
     _member.dispose();
+    _cashier.setPromoMember(null, notify: false);
     _paidCtrl.dispose();
     _promoCtrl.dispose();
     super.dispose();
@@ -90,11 +116,22 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     // Lock before the first await (balance/grace checks also perform network IO).
     setState(() => _isProcessing = true);
     try {
+      final previousTotal = _totalAmount;
+      if (_member.selected != null) {
+        await _member.verify();
+        if (!mounted || !_member.ready || _member.selected == null) return;
+        if ((_totalAmount - previousTotal).abs() > .01) {
+          _showSnack(
+              'Promo diperbarui. Periksa total terbaru sebelum membayar.',
+              isError: true);
+          return;
+        }
+      }
       await _processPaymentOnce(_member.selected);
     } catch (e) {
       if (mounted) {
         await showCheckoutFailureDialog(context,
-          CheckoutDiagnostic.fromError(e, stage: 'payment_precheck'));
+            CheckoutDiagnostic.fromError(e, stage: 'payment_precheck'));
       }
     } finally {
       if (mounted) setState(() => _isProcessing = false);
@@ -102,7 +139,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   }
 
   Future<void> _processPaymentOnce(CheckoutMember? member) async {
-
+    final reviewedTotal = _totalAmount;
     // ── Cek saldo minimum (online guard) ───────────────
     final subProv = context.read<SubscriptionProvider>();
 
@@ -113,12 +150,15 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         context: context,
         barrierDismissible: false,
         builder: (_) => AlertDialog(
- scrollable: true,
+          scrollable: true,
           title: Row(
             children: [
-              Icon(Icons.account_balance_wallet_outlined, color: AppTheme.danger),
+              Icon(Icons.account_balance_wallet_outlined,
+                  color: AppTheme.danger),
               SizedBox(width: 8),
-              Text(subProv.verificationReady ? 'Saldo Tidak Cukup' : 'Verifikasi Subscription'),
+              Text(subProv.verificationReady
+                  ? 'Saldo Tidak Cukup'
+                  : 'Verifikasi Subscription'),
             ],
           ),
           content: Column(
@@ -133,7 +173,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                subProv.verificationReady ? 'Periksa subscription melalui dashboard.' : 'Periksa koneksi, lalu coba lagi. Pesanan belum dikirim.',
+                subProv.verificationReady
+                    ? 'Periksa subscription melalui dashboard.'
+                    : 'Periksa koneksi, lalu coba lagi. Pesanan belum dikirim.',
                 style: TextStyle(color: AppTheme.textSecondary, fontSize: 14),
               ),
             ],
@@ -210,7 +252,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: AppTheme.danger),
               onPressed: () => Navigator.pop(context),
-              child: const Text('OK', style: TextStyle(color: AppTheme.onAction)),
+              child:
+                  const Text('OK', style: TextStyle(color: AppTheme.onAction)),
             ),
           ],
         ),
@@ -266,6 +309,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         paidAmount: paidAmount,
         cashierId: cashierId,
         member: member,
+        expectedTotal: reviewedTotal,
+        promoCode: _promoCode,
       );
       savedReceipt = order;
 
@@ -302,8 +347,32 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           MaterialPageRoute(builder: (_) => ReceiptScreen(order: order)),
         );
       } else {
-        await showCheckoutFailureDialog(context, cashier.lastCheckoutDiagnostic);
+        await showCheckoutFailureDialog(
+            context, cashier.lastCheckoutDiagnostic);
       }
+    } on CheckoutTotalChanged catch (e) {
+      if (!mounted) return;
+      final hadCode = _promoCode != null;
+      setState(() {
+        _isProcessing = false;
+        _promoCode = null;
+        _promoLabel = null;
+        _promoDiscount = 0;
+        _promoCtrl.clear();
+        _totalAmount = context.read<CashierProvider>().total;
+      });
+      await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+                title: const Text('Total pembayaran diperbarui'),
+                content: Text(
+                    'Promo atau pengaturan harga berubah. Transaksi belum disimpan.\n\nTotal sebelumnya: ${AppUtils.formatCurrency(e.previous)}\nTotal terbaru: ${AppUtils.formatCurrency(_totalAmount)}\n\n${hadCode ? 'Kode promo dilepas agar total dan pencatatan tetap sesuai. ' : ''}Periksa uang yang diterima, lalu tekan Bayar kembali. Jika pelanggan sudah membayar non-tunai, cocokkan jumlahnya terlebih dahulu.'),
+                actions: [
+                  FilledButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Periksa total terbaru'))
+                ],
+              ));
     } on MenuStockHabisException catch (e) {
       // Stok menu hari ini habis — tampilkan dialog khusus
       if (!mounted) return;
@@ -311,7 +380,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       showDialog(
         context: context,
         builder: (_) => AlertDialog(
- scrollable: true,
+          scrollable: true,
           title: const Row(
             children: [
               Icon(Icons.no_food, color: AppTheme.danger, size: 24),
@@ -325,7 +394,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             children: [
               RichText(
                 text: TextSpan(
-                  style: const TextStyle(color: AppTheme.textPrimary, fontSize: 14),
+                  style: const TextStyle(
+                      color: AppTheme.textPrimary, fontSize: 14),
                   children: [
                     const TextSpan(text: 'Menu '),
                     TextSpan(
@@ -374,14 +444,24 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _isProcessing = false);
-      await showCheckoutFailureDialog(context, CheckoutDiagnostic.fromError(e,
-        stage: savedReceipt == null ? 'payment_screen' : 'after_local_save',
-        receiptSaved: savedReceipt != null, orderNumber: savedReceipt?.orderNumber));
+      await showCheckoutFailureDialog(
+          context,
+          CheckoutDiagnostic.fromError(e,
+              stage:
+                  savedReceipt == null ? 'payment_screen' : 'after_local_save',
+              receiptSaved: savedReceipt != null,
+              orderNumber: savedReceipt?.orderNumber));
     }
   }
 
   // ── Validasi kode promo ke Supabase ─────────────────────
   Future<void> _applyPromoCode() async {
+    if (_isCheckingPromo) return;
+    if (context.read<CashierProvider>().memberPromoPercent > 0) {
+      _showSnack('Promo member aktif. Hapus member sebelum memakai kode promo.',
+          isError: true);
+      return;
+    }
     final code = _promoCtrl.text.trim().toUpperCase();
     if (code.isEmpty) return;
     setState(() {
@@ -390,89 +470,16 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     });
 
     try {
-      final today = DateTime.now().toIso8601String().substring(0, 10);
-      final res = await SupabaseConfig.client
-          .from('promo_codes')
-          .select(
-            'kode, label, tipe, nilai, max_diskon, '
-            'min_transaksi, berlaku_dari, berlaku_sampai, is_active, terpakai',
-          )
-          .eq('kode', code)
-          .maybeSingle();
-
+      final pricing = await _cashier.previewCheckoutPricing(promoCode: code);
       if (!mounted) return;
-
-      if (res == null) {
-        setState(() {
-          _promoError = 'Kode promo tidak ditemukan';
-          _isCheckingPromo = false;
-        });
-        return;
-      }
-
-      // Cek aktif
-      if (!(res['is_active'] ?? false)) {
-        setState(() {
-          _promoError = 'Kode promo tidak aktif';
-          _isCheckingPromo = false;
-        });
-        return;
-      }
-
-      // Cek tanggal berlaku
-      final dari = res['berlaku_dari'] != null
-          ? DateTime.tryParse(res['berlaku_dari'])
-          : null;
-      final sampai = res['berlaku_sampai'] != null
-          ? DateTime.tryParse(res['berlaku_sampai'])
-          : null;
-      final now = DateTime.now();
-      if (dari != null && now.isBefore(dari)) {
-        setState(() {
-          _promoError = 'Promo belum berlaku';
-          _isCheckingPromo = false;
-        });
-        return;
-      }
-      if (sampai != null && now.isAfter(sampai.add(const Duration(days: 1)))) {
-        setState(() {
-          _promoError = 'Promo sudah kadaluarsa';
-          _isCheckingPromo = false;
-        });
-        return;
-      }
-
-      // Cek minimum transaksi
-      final minTrx = (res['min_transaksi'] ?? 0).toDouble();
-      if (_totalAmount < minTrx) {
-        setState(() {
-          _promoError = 'Minimum transaksi ${AppUtils.formatCurrency(minTrx)}';
-          _isCheckingPromo = false;
-        });
-        return;
-      }
-
-      // Hitung diskon
-      final tipe = res['tipe'] ?? 'nominal';
-      final nilai = (res['nilai'] ?? 0).toDouble();
-      final maks = (res['max_diskon'] ?? 0).toDouble();
-      double diskon = 0;
-      if (tipe == 'persen') {
-        diskon = _totalAmount * nilai / 100;
-        if (maks > 0) diskon = diskon.clamp(0, maks).toDouble();
-      } else {
-        diskon = nilai;
-      }
-      diskon = diskon.clamp(0, _totalAmount).toDouble();
-
       setState(() {
         _promoCode = code;
-        _promoLabel = res['label'] ?? code;
-        _promoDiscount = diskon;
+        _promoLabel = 'Kode promo ' + code;
+        _promoDiscount =
+            (_cashier.total - pricing.total).clamp(0.0, double.infinity);
         _promoError = null;
         _isCheckingPromo = false;
-        // Recalculate total
-        _totalAmount = (_totalAmount - diskon).clamp(0, double.infinity);
+        _totalAmount = pricing.total;
         _paidCtrl.text = _totalAmount.toStringAsFixed(0);
       });
     } catch (e) {
@@ -633,6 +640,15 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                                 color: AppTheme.primary,
                               ),
                             ],
+                            if (cashier.branchDiscountAmount > 0)
+                              _SummaryRow(cashier.branchDiskonLabel,
+                                  '- ${AppUtils.formatCurrency(cashier.branchDiscountAmount)}',
+                                  color: AppTheme.primary),
+                            if (cashier.memberPromoAmount > 0)
+                              _SummaryRow(
+                                  'Promo member ${cashier.memberPromoPercent}% (penyesuaian)',
+                                  '- ${AppUtils.formatCurrency(cashier.memberPromoAmount)}',
+                                  color: AppTheme.primary),
                             if (cashier.taxAmount > 0)
                               _SummaryRow(
                                 'Pajak (${cashier.taxPercent.toInt()}%)',
@@ -951,9 +967,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                           color: sel ? AppTheme.primary : AppTheme.onAction,
                           borderRadius: BorderRadius.circular(10),
                           border: Border.all(
-                            color: sel
-                                ? AppTheme.primary
-                                : AppTheme.borderLight,
+                            color:
+                                sel ? AppTheme.primary : AppTheme.borderLight,
                           ),
                         ),
                         child: Text(
@@ -961,7 +976,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                           style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w600,
-                            color: sel ? AppTheme.onAction : AppTheme.textPrimary,
+                            color:
+                                sel ? AppTheme.onAction : AppTheme.textPrimary,
                           ),
                         ),
                       ),
@@ -1074,7 +1090,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Text(
                     '⚠️ Uang kurang ${AppUtils.formatCurrency(_totalAmount - _paidAmount)}',
-                    style: const TextStyle(color: AppTheme.danger, fontSize: 14),
+                    style:
+                        const TextStyle(color: AppTheme.danger, fontSize: 14),
                     textAlign: TextAlign.center,
                   ),
                 ),
@@ -1085,12 +1102,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                   onPressed: _isProcessing
                       ? null
                       : _canPay
-                      ? _processPayment
-                      : null,
+                          ? _processPayment
+                          : null,
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: _canPay
-                        ? AppTheme.primary
-                        : AppTheme.textSecondary,
+                    backgroundColor:
+                        _canPay ? AppTheme.primary : AppTheme.textSecondary,
                     disabledBackgroundColor: AppTheme.fieldBorder,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),

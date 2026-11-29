@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {createHash,createHmac,generateKeyPairSync,verify} from 'node:crypto';
+import {nonSnapSignature,verifyNonSnapNotification,snapSymmetricSignature,snapTokenSignature} from '../server/payments/doku_signature.mjs';
+const args={clientId:'MCH-FIXTURE',requestId:'fixture-uuid',timestamp:'2026-11-13T00:00:00Z',target:'/api/topup/webhook',secret:'synthetic-doku-secret',rawBody:'{"order":{"invoice_number":"fixture","amount":2000},"transaction":{"status":"SUCCESS"}}'};
+const digest=createHash('sha256').update(args.rawBody).digest('base64');
+const expected='HMACSHA256='+createHmac('sha256',args.secret).update(`Client-Id:${args.clientId}\nRequest-Id:${args.requestId}\nRequest-Timestamp:${args.timestamp}\nRequest-Target:${args.target}\nDigest:${digest}`).digest('base64');
+assert.equal(nonSnapSignature(args),expected);
+const headers={'client-id':args.clientId,'request-id':args.requestId,'request-timestamp':args.timestamp,signature:expected};
+assert.equal(verifyNonSnapNotification({...args,headers}),true);
+for(const change of [{rawBody:args.rawBody+' '},{rawBody:args.rawBody.replace('2000','9000')},{target:'/wrong'},{secret:'wrong-secret'},{headers:{...headers,'client-id':'another'}},{headers:{...headers,signature:''}}])assert.equal(verifyNonSnapNotification({...args,headers,...change}),false);
+const get=nonSnapSignature({...args,rawBody:undefined});assert.notEqual(get,expected);
+const snap={method:'POST',target:'/snap-adapter/b2b/v1.0/qr/qr-mpm-generate',accessToken:'synthetic-token',rawBody:'{ "name": "Fixture Owner", "amount": 2000 }',timestamp:args.timestamp,secret:args.secret};
+const bodyHash=createHash('sha256').update('{"name":"Fixture Owner","amount":2000}').digest('hex');
+assert.equal(snapSymmetricSignature(snap),createHmac('sha512',args.secret).update('POST:'+snap.target+':synthetic-token:'+bodyHash+':'+args.timestamp).digest('base64'));
+const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+assert.equal(verify('RSA-SHA256',Buffer.from(args.clientId+'|'+args.timestamp),publicKey,Buffer.from(snapTokenSignature(args.clientId,args.timestamp,privateKey),'base64')),true);
+assert.throws(()=>nonSnapSignature({...args,secret:''}));
+console.log('PASS DOKU: raw-body HMAC SHA256, identity/path/body tamper denial, GET canonical form, SNAP SHA512 JSON minification and RSA token signature');

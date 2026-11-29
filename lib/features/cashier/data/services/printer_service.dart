@@ -1,3 +1,5 @@
+import 'kitchen_ticket_layout.dart';
+import 'serial_print_queue.dart';
 import '../../../../core/services/read_work.dart';
 import 'dart:io';
 import 'dart:math' as math;
@@ -23,6 +25,7 @@ enum PrintResult { success, noDevice, connectFailed, printFailed }
 class PrinterService {
   static final PrinterService instance = PrinterService._();
   PrinterService._();
+  final _printQueue = SerialPrintQueue();
 
   // ── Keys printer customer ─────────────────────────────
   static const String _keyPrinterName = 'bt_printer_name';
@@ -292,9 +295,28 @@ class PrinterService {
     String? customerName,
     bool isCopy = false,
     bool allowCustomerPrinter = false,
+    bool restoreCustomerPrinter = true,
+    String? cancellationReason,
+  }) =>
+      _printQueue.run(() => _printKitchenReceipt(order,
+          heading: heading,
+          customerName: customerName,
+          isCopy: isCopy,
+          allowCustomerPrinter: allowCustomerPrinter,
+          restoreCustomerPrinter: restoreCustomerPrinter,
+          cancellationReason: cancellationReason));
+
+  Future<PrintResult> _printKitchenReceipt(
+    OrderModel order, {
+    String? heading,
+    String? customerName,
+    bool isCopy = false,
+    bool allowCustomerPrinter = false,
+    bool restoreCustomerPrinter = true,
     String? cancellationReason,
   }) async {
-    final kitchenPrinter = await getSavedKitchenPrinter() ??
+    final configuredKitchen = await getSavedKitchenPrinter();
+    final kitchenPrinter = configuredKitchen ??
         (allowCustomerPrinter ? await getSavedPrinter() : null);
     if (kitchenPrinter == null) return PrintResult.noDevice;
 
@@ -302,49 +324,57 @@ class PrinterService {
     if (!ok) return PrintResult.connectFailed;
 
     try {
-      final width = await getKitchenPaperWidth();
-      final lineWidth = width == '80' ? 42 : 32;
-
+      final width = configuredKitchen != null
+          ? await getKitchenPaperWidth()
+          : await getPaperWidth();
+      final lineWidth = width == '80' ? 40 : 28;
       final List<int> ticket = [];
       ticket.addAll(_reset);
-      ticket.addAll(_line('*** NOTA DAPUR ***', bold: true, center: true));
-      if (isCopy || RegExp(r'^QR-[0-9a-f]{32}$').hasMatch(order.orderNumber)) {
-        ticket.addAll(
-            _line('SALINAN - JANGAN MASAK ULANG', bold: true, center: true));
+      ticket.addAll([0x1b, 0x4d, 0x00]); // Font A.
+      ticket.addAll(_size1);
+      void addText(String value,
+          {bool bold = false, bool center = false, bool big = false}) {
+        for (final line
+            in kitchenLines(value, big ? lineWidth ~/ 2 : lineWidth)) {
+          ticket.addAll(_line(line, bold: bold, center: center, big: big));
+        }
       }
-      if (heading != null)
-        ticket.addAll(_line(heading, bold: true, center: true));
-      if (customerName != null)
-        ticket.addAll(_line('Nama: $customerName', bold: true));
-      if (cancellationReason != null)
-        ticket.addAll(_line('BATAL: $cancellationReason', bold: true));
-      ticket.addAll(_divider(width: lineWidth));
 
+      addText('*** NOTA DAPUR ***', bold: true, center: true);
+      if (isCopy || RegExp(r'^QR-[0-9a-f]{32}$').hasMatch(order.orderNumber)) {
+        addText('SALINAN', bold: true, center: true);
+        addText('JANGAN MASAK ULANG', center: true);
+      }
+      if (heading != null) addText(heading, bold: true, center: true);
+      ticket.addAll(_lf);
+      if (order.tableNumber != null && order.tableNumber!.trim().isNotEmpty) {
+        addText(kitchenTableLabel(order.tableNumber!),
+            bold: true, center: true);
+      }
+      if (customerName != null) addText('Nama: $customerName', bold: true);
+      if (cancellationReason != null)
+        addText('BATAL: $cancellationReason', bold: true);
+      ticket.addAll(_divider(width: lineWidth));
       final orderNum = order.orderNumber.length > 8
           ? order.orderNumber.substring(order.orderNumber.length - 8)
           : order.orderNumber;
-      ticket.addAll(_row('No', orderNum, totalWidth: lineWidth));
-      ticket.addAll(_row('Tgl',
-          AppUtils.formatDateTime(AppUtils.safeParseDate(order.createdAt)),
-          totalWidth: lineWidth));
-      ticket.addAll(_row('Tipe', AppUtils.getOrderTypeLabel(order.orderType),
-          totalWidth: lineWidth));
-      if (order.tableNumber != null && order.tableNumber!.isNotEmpty)
-        ticket.addAll(
-            _row('Meja', 'Meja ${order.tableNumber}', totalWidth: lineWidth));
-      if (order.cashierName != null && order.cashierName!.isNotEmpty)
-        ticket.addAll(_row('Kasir', order.cashierName!, totalWidth: lineWidth));
+      addText('No: $orderNum');
+      final created = AppUtils.safeParseDate(order.createdAt);
+      addText('Tgl: ${AppUtils.formatDateTime(created)}');
+      addText('Tipe: ${AppUtils.getOrderTypeLabel(order.orderType)}');
+      if (order.cashierName != null && order.cashierName!.isNotEmpty) {
+        addText('Kasir: ${order.cashierName}');
+      }
       ticket.addAll(_divider(width: lineWidth));
-
       for (final item in order.items) {
         final qty = item.qty == item.qty.toInt()
             ? '${item.qty.toInt()}x'
             : '${item.qty}x';
-        ticket.addAll(_line('$qty ${item.name}', bold: true, big: true));
+        addText('$qty ${item.name}', bold: true, big: true);
         if (item.unit != null && item.unit!.isNotEmpty)
-          ticket.addAll(_line('   (${item.unit})', bold: false));
+          addText('(${item.unit})');
         if (item.note != null && item.note!.isNotEmpty)
-          ticket.addAll(_line('   !! ${item.note}', bold: true));
+          addText('Catatan: ${item.note}', bold: true);
         ticket.addAll(_lf);
       }
 
@@ -359,8 +389,11 @@ class PrinterService {
       debugPrint('🍳 [KITCHEN] writeBytes result: $result');
 
       final customerPrinter = await getSavedPrinter();
-      if (customerPrinter != null)
+      if (restoreCustomerPrinter &&
+          customerPrinter != null &&
+          customerPrinter.address != kitchenPrinter.address) {
         await _connectToAddress(customerPrinter.address);
+      }
 
       return result ? PrintResult.success : PrintResult.printFailed;
     } catch (e) {
@@ -369,7 +402,10 @@ class PrinterService {
     }
   }
 
-  Future<PrintResult> printKitchenTestPage() async {
+  Future<PrintResult> printKitchenTestPage() =>
+      _printQueue.run(() => _printKitchenTestPage());
+
+  Future<PrintResult> _printKitchenTestPage() async {
     final kitchenPrinter = await getSavedKitchenPrinter();
     if (kitchenPrinter == null) return PrintResult.noDevice;
 
@@ -411,6 +447,10 @@ class PrinterService {
   // Menggunakan effectiveStoreName, effectiveLogoUrl, dst. dari SettingsProvider
   // sehingga otomatis pakai setting per-cabang jika tersedia.
   Future<PrintResult> printReceipt(
+          OrderModel order, SettingsProvider settings) =>
+      _printQueue.run(() => _printReceipt(order, settings));
+
+  Future<PrintResult> _printReceipt(
       OrderModel order, SettingsProvider settings) async {
     if (!await isConnected()) {
       final saved = await getSavedPrinter();
@@ -499,9 +539,11 @@ class PrinterService {
         ticket.addAll(_row('Subtotal', AppUtils.formatCurrency(order.subtotal),
             totalWidth: lineWidth));
         // Tampilkan label diskon branch jika ada
-        final diskonLabel = settings.branchDiskonEnabled
-            ? settings.branchDiskonLabel
-            : 'Diskon';
+        final diskonLabel = order.discountReceiptLabel(
+            fallback: (order.memberNumber?.isNotEmpty != true &&
+                    settings.branchDiskonEnabled)
+                ? settings.branchDiskonLabel
+                : 'Diskon');
         ticket.addAll(_row(
             diskonLabel, '-${AppUtils.formatCurrency(order.discountAmount)}',
             totalWidth: lineWidth));
@@ -510,24 +552,20 @@ class PrinterService {
         ticket.addAll(_row('Pajak ${order.taxPercent.toInt()}%',
             AppUtils.formatCurrency(order.taxAmount),
             totalWidth: lineWidth));
-      if (settings.serviceChargeEnabled && settings.serviceChargeAmount > 0)
+      if (order.serviceChargeAmount > 0)
         ticket.addAll(_row(
-            'Service', AppUtils.formatCurrency(settings.serviceChargeAmount),
+            'Service', AppUtils.formatCurrency(order.serviceChargeAmount),
             totalWidth: lineWidth));
 
       // Pembulatan — hanya tampilkan jika ada
-      final rounding = settings.branchRounding;
-      if (rounding > 0) {
+      {
         // taxableAmount = subtotal - total discount (manual + branch)
         final taxableAmt = order.subtotal - order.discountAmount;
-        final raw = taxableAmt +
-            order.taxAmount +
-            (settings.serviceChargeEnabled ? settings.serviceChargeAmount : 0);
-        final rounded = (raw / rounding).ceil() * rounding.toDouble();
-        final roundDiff = rounded - raw;
-        if (roundDiff > 0)
-          ticket.addAll(_row(
-              'Pembulatan', '+${AppUtils.formatCurrency(roundDiff)}',
+        final raw = taxableAmt + order.taxAmount + order.serviceChargeAmount;
+        final roundDiff = order.total - raw;
+        if (roundDiff.abs() >= 1)
+          ticket.addAll(_row('Pembulatan',
+              '${roundDiff >= 0 ? '+' : ''}${AppUtils.formatCurrency(roundDiff)}',
               totalWidth: lineWidth));
       }
 
@@ -572,7 +610,111 @@ class PrinterService {
     }
   }
 
-  Future<PrintResult> printTestPage() async {
+  Future<PrintResult> printTakeawayTicket(Map<String, dynamic> order) =>
+      _printQueue.run(() => _printTakeawayTicket(order));
+
+  Future<PrintResult> _printTakeawayTicket(Map<String, dynamic> order) async {
+    final customer = order['print_kind'] == 'customer';
+    final kitchen = customer ? null : await getSavedKitchenPrinter();
+    final target = kitchen ?? await getSavedPrinter();
+    if (target == null) return PrintResult.noDevice;
+    if (!await _connectToAddress(target.address))
+      return PrintResult.connectFailed;
+    try {
+      final paper = kitchen != null
+          ? await getKitchenPaperWidth()
+          : await getPaperWidth();
+      final width = paper == '80' ? 40 : 28;
+      final bytes = <int>[..._reset, 0x1b, 0x4d, 0x00];
+      void line(String value, {bool bold = false, bool center = false}) {
+        for (final row in kitchenLines(value, width)) {
+          bytes.addAll(_line(row, bold: bold, center: center));
+        }
+      }
+
+      line(order['branch_name']?.toString() ?? 'Kasir Zela',
+          bold: true, center: true);
+      final manuallyChecked = order['flow'] == 'order_first';
+      line(customer ? 'STRUK PELANGGAN' : 'TIKET DAPUR',
+          bold: true, center: true);
+      line(manuallyChecked ? 'PESANAN TAKEAWAY' : 'TAKEAWAY - LUNAS',
+          bold: true, center: true);
+      if (order['copy'] == true)
+        line(customer ? 'SALINAN PELANGGAN' : 'SALINAN - JANGAN MASAK ULANG',
+            bold: true, center: true);
+      final queue = order['queue_number'] as Map;
+      line('ANTREAN TA-${queue['number'].toString().padLeft(3, '0')}',
+          bold: true, center: true);
+      line(queue['day'].toString(), center: true);
+      bytes.addAll(_divider(width: width));
+      line('Nama: ${order['name']}');
+      line('HP: ${order['phone']}');
+      line('Kode: ${order['id'].toString().substring(0, 8).toUpperCase()}');
+      bytes.addAll(_divider(width: width));
+      for (final item in order['items'] as List) {
+        line('${item['quantity']}x ${item['item_name']}', bold: true);
+        line(AppUtils.formatCurrency((item['price'] as num).toDouble() *
+            (item['quantity'] as num).toDouble()));
+        if (item['note']?.toString().isNotEmpty == true)
+          line('Catatan: ${item['note']}');
+      }
+      bytes.addAll(_divider(width: width));
+      for (final field in {
+        'Subtotal': 'subtotal',
+        'Diskon': 'discount',
+        'Potongan unik': 'unique_discount',
+        'Kode unik (+)': 'unique_addition',
+        'Pajak': 'tax',
+        'Service': 'service',
+        'Pembulatan': 'rounding'
+      }.entries) {
+        final amount = (order[field.value] as num?)?.toDouble() ?? 0;
+        if (amount != 0)
+          line('${field.key}: ${AppUtils.formatCurrency(amount)}');
+      }
+      line(
+          'TOTAL: ${AppUtils.formatCurrency((order['total'] as num).toDouble())}',
+          bold: true);
+      line(
+          manuallyChecked
+              ? (order['payment_mode'] == 'cash'
+                  ? 'METODE: CASH'
+                  : 'METODE: QRIS MANDIRI')
+              : order['payment_mode'] == 'cash'
+                  ? 'CASH - LUNAS'
+                  : 'QRIS MANDIRI - LUNAS',
+          bold: true);
+      if (manuallyChecked) {
+        line('PEMBAYARAN DICEK MANUAL', bold: true, center: true);
+        line('Tiket pesanan, bukan bukti lunas.', center: true);
+      }
+      if (!manuallyChecked && order['payment_mode'] == 'cash') {
+        line(
+            'Tunai: ${AppUtils.formatCurrency((order['cash_received'] as num).toDouble())}');
+        line(
+            'Kembali: ${AppUtils.formatCurrency((order['change_amount'] as num).toDouble())}');
+      }
+      line('Terima kasih!', center: true);
+      bytes.addAll([..._lf, ..._lf, ..._lf, ..._cut]);
+      return await PrintBluetoothThermal.writeBytes(bytes)
+          ? PrintResult.success
+          : PrintResult.printFailed;
+    } catch (_) {
+      return PrintResult.printFailed;
+    } finally {
+      if (!customer) {
+        final saved = await getSavedPrinter();
+        if (saved != null && saved.address != target.address) {
+          await _connectToAddress(saved.address);
+        }
+      }
+    }
+  }
+
+  Future<PrintResult> printTestPage() =>
+      _printQueue.run(() => _printTestPage());
+
+  Future<PrintResult> _printTestPage() async {
     if (!await isConnected()) {
       final saved = await getSavedPrinter();
       if (saved == null) return PrintResult.noDevice;
@@ -637,8 +779,11 @@ class PrinterService {
     sb.writeln('--------------------------------');
     if (order.discountAmount > 0) {
       sb.writeln('Subtotal: ${AppUtils.formatCurrency(order.subtotal)}');
-      final label =
-          settings.branchDiskonEnabled ? settings.branchDiskonLabel : 'Diskon';
+      final label = order.discountReceiptLabel(
+          fallback: (order.memberNumber?.isNotEmpty != true &&
+                  settings.branchDiskonEnabled)
+              ? settings.branchDiskonLabel
+              : 'Diskon');
       sb.writeln('$label  : -${AppUtils.formatCurrency(order.discountAmount)}');
     }
     if (order.taxAmount > 0)

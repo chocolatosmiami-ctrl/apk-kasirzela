@@ -359,9 +359,12 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
                               AppUtils.formatCurrency(order.subtotal),
                             ),
                             _row(
-                              settings.branchDiskonEnabled
-                                  ? '🎉 ${settings.branchDiskonLabel}'
-                                  : 'Diskon',
+                              (order.memberNumber?.isNotEmpty != true &&
+                                      settings.branchDiskonEnabled)
+                                  ? order.discountReceiptLabel(
+                                      fallback:
+                                          '🎉 ${settings.branchDiskonLabel}')
+                                  : order.discountReceiptLabel(),
                               '- ${AppUtils.formatCurrency(order.discountAmount)}',
                               color: AppTheme.primary,
                             ),
@@ -1072,7 +1075,8 @@ class _ReceiptScreenState extends State<ReceiptScreen> {
     sb.writeln('━━━━━━━━━━━━━━━━━━━━');
     if (order.discountAmount > 0) {
       sb.writeln('Subtotal: ${AppUtils.formatCurrency(order.subtotal)}');
-      sb.writeln('Diskon: -${AppUtils.formatCurrency(order.discountAmount)}');
+      sb.writeln(
+          '${order.discountReceiptLabel()}: -${AppUtils.formatCurrency(order.discountAmount)}');
     }
     if (order.taxAmount > 0)
       sb.writeln('Pajak: ${AppUtils.formatCurrency(order.taxAmount)}');

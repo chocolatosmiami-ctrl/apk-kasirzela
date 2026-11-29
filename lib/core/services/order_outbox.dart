@@ -55,10 +55,21 @@ class OrderOutbox {
     return _running ??= _flush(accountId).whenComplete(() => _running = null);
   }
 
-  Future<OutboxRun> _flush(String accountId) async {
+  Future<OutboxRun> flushReceipt(String accountId, String orderNumber) async {
+    if (accountId.isEmpty || orderNumber.isEmpty) return const OutboxRun(0, 0);
+    while (_running != null) {
+      await _running;
+    }
+    return _running ??= _flush(accountId, onlyOrderNumber: orderNumber)
+        .whenComplete(() => _running = null);
+  }
+
+  Future<OutboxRun> _flush(String accountId, {String? onlyOrderNumber}) async {
     var sent = 0, failed = 0;
     for (final receipt in await store.pending(accountId)) {
       if (receipt.accountId != accountId) continue;
+      if (onlyOrderNumber != null &&
+          receipt.payload['order_number'] != onlyOrderNumber) continue;
       try {
         // Transport may time out after a server commit. The payload and its
         // stable receipt key must survive unchanged for the next retry.

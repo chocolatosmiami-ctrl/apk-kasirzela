@@ -602,4 +602,3 @@ class BranchOption {
         this.ownerId = ''});
   bool get isRetail => mode == 'retail';
 }
-

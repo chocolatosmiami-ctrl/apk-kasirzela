@@ -15,3 +15,9 @@ security-baseline*.json
 security-grants-baseline*.json
 security-backup*/
 *.log
+
+# Local deployment backups and private server credentials
+*.before-*
+*.before
+*firebase-adminsdk*.json
+*service-account*.json

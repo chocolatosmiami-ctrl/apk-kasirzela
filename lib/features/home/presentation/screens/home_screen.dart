@@ -1,4 +1,5 @@
 import '../../../../core/theme/zela_navigation.dart';
+import '../../../../core/services/order_push_host.dart';
 import '../../../../core/theme/visible_clock.dart';
 import '../../../../core/services/auto_report_service.dart';
 import '../../../settings/presentation/providers/settings_provider.dart';
@@ -77,6 +78,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    OrderPushAccess.ready = true;
     globalNavIndex.addListener(_onGlobalNavChange);
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {

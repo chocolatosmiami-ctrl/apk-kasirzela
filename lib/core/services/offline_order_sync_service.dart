@@ -16,7 +16,10 @@ class OfflineOrderSyncService extends ChangeNotifier {
   OfflineOrderSyncService._() {
     _outbox = OrderOutbox(_SqliteOrderOutbox(), (payload) async {
       final result = await SupabaseConfig.client.rpc(checkoutSyncRpc(payload),
-          params: {'p_payload': payload}).timeout(const Duration(seconds: 15));
+          params: {
+            'p_payload': payload
+          }).timeout(
+          Duration(seconds: payload.containsKey('qr_visit_id') ? 35 : 15));
       if (result is! Map) throw StateError('Respons sinkronisasi tidak valid');
       return Map<String, dynamic>.from(result);
     });
@@ -112,6 +115,53 @@ class OfflineOrderSyncService extends ChangeNotifier {
       'last_error': CheckoutDiagnostic.sanitize(
           rows.isEmpty ? '' : rows.single['last_error']?.toString() ?? ''),
     };
+  }
+
+  /// Recover the existing durable receipt, never create another sale/payment.
+  Future<Map<String, Object?>> syncQrVisit(String visitId) async {
+    if (!RegExp(r'^[0-9a-f-]{36}$').hasMatch(visitId))
+      throw StateError('Identitas kunjungan QR tidak valid.');
+    final account = SupabaseConfig.client.auth.currentUser?.id ?? '';
+    if (account.isEmpty)
+      throw StateError('Login dengan akun pembuat transaksi.');
+    final number = 'QR-${visitId.replaceAll('-', '')}';
+    final rows = await DatabaseHelper.instance.rawQuery('''
+      SELECT o.id,o.branch_id,q.payload,q.account_id FROM orders o
+      LEFT JOIN order_sync_outbox q ON q.order_id=o.id
+      WHERE o.order_number=? AND o.cashier_id=?
+    ''', [number, account]);
+    if (rows.isEmpty) return {'found': false, 'confirmed': false};
+    final row = rows.single;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getString(AppConstants.keyBranchId) != row['branch_id'])
+      throw StateError('Pilih cabang pembuat transaksi ini.');
+    final raw = row['payload'];
+    if (raw is! String || row['account_id'] != account)
+      throw StateError(
+          'Antrean struk QR belum lengkap. Salin detail sinkronisasi dari Riwayat; jangan bayar ulang.');
+    final payload = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    if (payload['qr_visit_id'] != visitId ||
+        checkoutSyncRpc(payload) != 'sync_qr_food_order_v1')
+      throw StateError('Identitas struk dan kunjungan QR tidak sesuai.');
+    final ongoing = _active;
+    if (ongoing != null) await ongoing;
+    syncing = true;
+    notifyListeners();
+    try {
+      final delivery = await _outbox.flushReceipt(account, number);
+      await _refreshStatus(account);
+      if (SupabaseConfig.client.auth.currentUser?.id != account ||
+          prefs.getString(AppConstants.keyBranchId) != row['branch_id']) {
+        throw StateError(
+            'Akun atau cabang berubah. Pembayaran tetap tersimpan; periksa melalui akun pembuat transaksi.');
+      }
+      final state = await receiptStatus((row['id'] as num).toInt(), number);
+      if (delivery.sent > 0) stockRevision++;
+      return {...state, 'found': true, 'confirmed': state['state'] == 'done'};
+    } finally {
+      syncing = false;
+      notifyListeners();
+    }
   }
 
   /// Must be called INSIDE the same SQLite transaction as orders/order_items.

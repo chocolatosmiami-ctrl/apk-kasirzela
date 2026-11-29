@@ -992,7 +992,7 @@ class _AutoPrintSettingsState extends State<_AutoPrintSettings> {
           iconColor: AppTheme.primary,
           title: 'Auto Cetak Struk Customer',
           subtitle: _autoPrintCustomer
-              ? 'Otomatis cetak setelah bayar'
+              ? 'QR takeaway: saat pesan masuk. Kasir: setelah bayar.'
               : 'Manual - klik tombol di struk',
           value: _autoPrintCustomer,
           activeColor: AppTheme.primary,
@@ -1013,7 +1013,7 @@ class _AutoPrintSettingsState extends State<_AutoPrintSettings> {
           iconColor: AppTheme.primary,
           title: 'Auto Cetak Nota Dapur',
           subtitle: _autoPrintKitchen
-              ? 'Otomatis cetak ke printer dapur'
+              ? 'QR takeaway langsung dicetak tanpa menunggu pembayaran.'
               : 'Manual - klik tombol di struk',
           value: _autoPrintKitchen,
           activeColor: AppTheme.primary,

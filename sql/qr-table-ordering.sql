@@ -146,7 +146,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
   AND s.remaining<>'NaN'::numeric AND s.remaining-coalesce(h.quantity,0)>=n.qty) AS available
   FROM required n LEFT JOIN stock s ON s.name=n.name LEFT JOIN held h ON h.name=n.name GROUP BY n.id),
  enforced AS(SELECT EXISTS(SELECT 1 FROM components) OR EXISTS(SELECT 1 FROM stock) AS value)
- SELECT coalesce(jsonb_agg(jsonb_build_object('id',m.id,'name',m.name,'description',m.description,'price',m.price,
+ SELECT coalesce(jsonb_agg(jsonb_build_object('id',m.id,'name',m.name,'description',m.description,'category',coalesce((SELECT c.name FROM public.menu_items mi JOIN public.menu_categories c ON c.id=mi.category_id WHERE mi.id=m.id AND mi.branch_id=p_branch AND c.branch_id=p_branch),'Lainnya'),'price',m.price,
   'available',p_open AND (NOT e.value OR coalesce(a.available,false))) ORDER BY m.sort_order,m.name),'[]')
  FROM menus m CROSS JOIN enforced e LEFT JOIN availability a ON a.id=m.id;
 $$;

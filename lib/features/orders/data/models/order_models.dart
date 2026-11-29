@@ -84,45 +84,83 @@ class OrderModel {
   /// Enrich a local receipt with its matching authorized server snapshot.
   /// Keep all local totals/items/IDs; these are used by reprint and cancel flows.
   OrderModel withReceiptMemberFrom(OrderModel server) {
-    if (memberNumber != null || server.memberNumber == null ||
-        orderNumber.isEmpty || orderNumber != server.orderNumber ||
-        cashierId == null || cashierId!.isEmpty || cashierId != server.cashierId) {
+    if (memberNumber != null ||
+        server.memberNumber == null ||
+        orderNumber.isEmpty ||
+        orderNumber != server.orderNumber ||
+        cashierId == null ||
+        cashierId!.isEmpty ||
+        cashierId != server.cashierId) {
       return this;
     }
     return OrderModel(
-      id: id, orderNumber: orderNumber, dailySeq: dailySeq,
-      tableNumber: tableNumber, orderType: orderType, status: status,
-      subtotal: subtotal, discountType: discountType,
-      discountValue: discountValue, discountAmount: discountAmount,
-      taxPercent: taxPercent, taxAmount: taxAmount,
-      serviceChargeAmount: serviceChargeAmount, total: total,
-      paymentMethod: paymentMethod, paidAmount: paidAmount,
-      changeAmount: changeAmount, cashierId: cashierId, cashierName: cashierName,
-      memberName: server.memberName, memberNumber: server.memberNumber,
-      note: note, cancelReason: cancelReason, createdAt: createdAt,
-      updatedAt: updatedAt, items: items,
+      id: id,
+      orderNumber: orderNumber,
+      dailySeq: dailySeq,
+      tableNumber: tableNumber,
+      orderType: orderType,
+      status: status,
+      subtotal: subtotal,
+      discountType: discountType,
+      discountValue: discountValue,
+      discountAmount: discountAmount,
+      taxPercent: taxPercent,
+      taxAmount: taxAmount,
+      serviceChargeAmount: serviceChargeAmount,
+      total: total,
+      paymentMethod: paymentMethod,
+      paidAmount: paidAmount,
+      changeAmount: changeAmount,
+      cashierId: cashierId,
+      cashierName: cashierName,
+      memberName: server.memberName,
+      memberNumber: server.memberNumber,
+      note: note,
+      cancelReason: cancelReason,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      items: items,
     );
+  }
+
+  String discountReceiptLabel({String fallback = 'Diskon'}) {
+    if (discountAmount > 0 && discountType == 'promo_code')
+      return 'Diskon kode promo';
+    if (discountAmount > 0 &&
+        discountType == 'member_percent' &&
+        discountValue > 0) {
+      final percent = discountValue == discountValue.roundToDouble()
+          ? discountValue.toStringAsFixed(0)
+          : discountValue.toString();
+      return 'Promo Member ($percent%)';
+    }
+    return fallback;
   }
 
   bool get isPaid => status == 'paid';
   bool get isCancelled => status == 'cancelled';
 
-  factory OrderModel.fromMap(Map<String, dynamic> map, {List<OrderItemModel>? items}) {
+  factory OrderModel.fromMap(Map<String, dynamic> map,
+      {List<OrderItemModel>? items}) {
     final member = ReceiptMemberData.fromRecord(map);
     return OrderModel(
       id: map['id'] as int?,
-      orderNumber: map['order_number'] as String? ?? map['id']?.toString() ?? '',
+      orderNumber:
+          map['order_number'] as String? ?? map['id']?.toString() ?? '',
       dailySeq: map['daily_seq'] as int?,
       tableNumber: map['table_number'] as String?,
       orderType: map['order_type'] as String? ?? 'dine_in',
       status: map['status'] as String? ?? 'completed',
-      subtotal: (map['subtotal'] ?? map['total_amount'] ?? map['total'] as num?)?.toDouble() ?? 0,
+      subtotal: (map['subtotal'] ?? map['total_amount'] ?? map['total'] as num?)
+              ?.toDouble() ??
+          0,
       discountType: map['discount_type'] as String? ?? 'none',
       discountValue: (map['discount_value'] as num?)?.toDouble() ?? 0,
       discountAmount: (map['discount_amount'] as num?)?.toDouble() ?? 0,
       taxPercent: (map['tax_percent'] as num?)?.toDouble() ?? 0,
       taxAmount: (map['tax_amount'] as num?)?.toDouble() ?? 0,
-      serviceChargeAmount: (map['service_charge_amount'] as num?)?.toDouble() ?? 0,
+      serviceChargeAmount:
+          (map['service_charge_amount'] as num?)?.toDouble() ?? 0,
       total: (map['total'] ?? map['total_amount'] as num?)?.toDouble() ?? 0,
       paymentMethod: map['payment_method'] as String?,
       paidAmount: (map['paid_amount'] as num?)?.toDouble() ?? 0,
@@ -133,8 +171,10 @@ class OrderModel {
       memberNumber: member.number,
       note: map['note'] as String?,
       cancelReason: map['cancel_reason'] as String?,
-      createdAt: map['created_at'] as String? ?? DateTime.now().toIso8601String(),
-      updatedAt: map['updated_at'] as String? ?? DateTime.now().toIso8601String(),
+      createdAt:
+          map['created_at'] as String? ?? DateTime.now().toIso8601String(),
+      updatedAt:
+          map['updated_at'] as String? ?? DateTime.now().toIso8601String(),
       items: items ?? [],
     );
   }

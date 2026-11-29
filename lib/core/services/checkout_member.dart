@@ -1,3 +1,4 @@
+import 'member_promo.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -9,13 +10,15 @@ class CheckoutMember {
   final int epoch;
   final String customerId, number, name;
   final num? points;
+  final MemberPromoOffer? promo;
   const CheckoutMember(
       {required this.scope,
       required this.epoch,
       required this.customerId,
       required this.number,
       required this.name,
-      this.points});
+      this.points,
+      this.promo});
 
   bool matches(CartScope current, int currentEpoch) =>
       identical(scope, current) && epoch == currentEpoch;
@@ -29,7 +32,7 @@ class CheckoutMember {
 typedef MemberLookup = Future<Map<String, dynamic>> Function(
     CartScope scope, String number);
 
-/// Selection belongs to one account/branch/session and never grants a discount.
+/// Selection belongs to one account/branch/session; offers come from the authenticated lookup.
 class CheckoutMemberController extends ChangeNotifier {
   final SessionBoundCart cart;
   final MemberLookup lookup;
@@ -133,7 +136,8 @@ class CheckoutMemberController extends ChangeNotifier {
           customerId: id,
           number: number,
           name: row['nama'] as String,
-          points: points is num && points.isFinite ? points : null);
+          points: points is num && points.isFinite ? points : null,
+          promo: MemberPromoOffer.fromServer(row['member_promo']));
     } catch (e) {
       if (!current()) return;
       error = e is PostgrestException && e.code == '22023'

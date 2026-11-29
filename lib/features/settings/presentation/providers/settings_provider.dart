@@ -30,67 +30,99 @@ class SettingsProvider extends ChangeNotifier {
   /// Auth notifications invalidate branding immediately, including logout.
   /// Selected branch still comes from preferences (owners can switch branches).
   void bindAccount(String accountId, String ownerId) {
-    if (_authBound && _authAccount == accountId && _authOwner == ownerId) return;
-    _authBound = true; _authAccount = accountId; _authOwner = ownerId;
+    if (_authBound && _authAccount == accountId && _authOwner == ownerId)
+      return;
+    _authBound = true;
+    _authAccount = accountId;
+    _authOwner = ownerId;
     _identityKey = '';
-    _identityRevision++; _loadEpoch++;
-    _settings = {}; _loaded = false; _currentEmail = '';
-    _branding.clear(); _resetBranch();
-    scheduleMicrotask(() { if (!_disposed) notifyListeners(); });
+    _identityRevision++;
+    _loadEpoch++;
+    _settings = {};
+    _loaded = false;
+    _currentEmail = '';
+    _branding.clear();
+    _resetBranch();
+    scheduleMicrotask(() {
+      if (!_disposed) notifyListeners();
+    });
   }
 
   String _keyFor(SharedPreferences prefs) => jsonEncode([
-    prefs.getString(AppConstants.keyUid) ?? '',
-    prefs.getString(AppConstants.keyOwnerId) ?? '',
-    prefs.getString(AppConstants.keyBranchId) ?? '',
-    prefs.getString(AppConstants.keyEmail) ?? '',
-  ]);
-  bool _authMatches(SharedPreferences prefs) => !_authBound ||
+        prefs.getString(AppConstants.keyUid) ?? '',
+        prefs.getString(AppConstants.keyOwnerId) ?? '',
+        prefs.getString(AppConstants.keyBranchId) ?? '',
+        prefs.getString(AppConstants.keyEmail) ?? '',
+      ]);
+  bool _authMatches(SharedPreferences prefs) =>
+      !_authBound ||
       (_authAccount == (prefs.getString(AppConstants.keyUid) ?? '') &&
-       _authOwner == (prefs.getString(AppConstants.keyOwnerId) ?? ''));
+          _authOwner == (prefs.getString(AppConstants.keyOwnerId) ?? ''));
   bool _prepareScope(SharedPreferences prefs) {
     if (!_authMatches(prefs) || _disposed) return false;
     final key = _keyFor(prefs);
     if (key != _identityKey) {
-      _identityKey = key; _identityRevision++; _loadEpoch++;
-      _settings = {}; _loaded = false;
+      _identityKey = key;
+      _identityRevision++;
+      _loadEpoch++;
+      _settings = {};
+      _loaded = false;
       _currentEmail = prefs.getString(AppConstants.keyEmail) ?? '';
       _resetBranch();
       _activeBranchName = prefs.getString(AppConstants.keyBranchName) ?? '';
       _branding.clear();
       _branding.bind(ReceiptBrandingScope(
-        prefs.getString(AppConstants.keyUid) ?? '',
-        prefs.getString(AppConstants.keyOwnerId) ?? '',
-        prefs.getString(AppConstants.keyBranchId) ?? ''));
+          prefs.getString(AppConstants.keyUid) ?? '',
+          prefs.getString(AppConstants.keyOwnerId) ?? '',
+          prefs.getString(AppConstants.keyBranchId) ?? ''));
     }
     return true;
   }
+
   bool _current(int ticket, String identity, SharedPreferences prefs) =>
-      !_disposed && ticket == _loadEpoch && identity == _identityKey &&
-      identity == _keyFor(prefs) && _authMatches(prefs);
+      !_disposed &&
+      ticket == _loadEpoch &&
+      identity == _identityKey &&
+      identity == _keyFor(prefs) &&
+      _authMatches(prefs);
   void _resetBranch() {
-    _branchStrukNama = null; _branchStrukAlamat = null;
-    _branchStrukTelp = null; _branchStrukFooter = null;
-    _branchDiskonEnabled = false; _branchDiskonLabel = 'Diskon';
-    _branchDiskonTipe = 'persen'; _branchDiskonNilai = 0;
-    _branchDiskonDari = null; _branchDiskonSampai = null; _branchRounding = 0;
+    _branchStrukNama = null;
+    _branchStrukAlamat = null;
+    _branchStrukTelp = null;
+    _branchStrukFooter = null;
+    _branchDiskonEnabled = false;
+    _branchDiskonLabel = 'Diskon';
+    _branchDiskonTipe = 'persen';
+    _branchDiskonNilai = 0;
+    _branchDiskonDari = null;
+    _branchDiskonSampai = null;
+    _branchRounding = 0;
     _activeBranchName = '';
   }
+
   void _applyBranding(BranchReceiptSnapshot snapshot) {
     _branchStrukNama = snapshot.fields['struk_nama'];
     _branchStrukAlamat = snapshot.fields['struk_alamat'];
     _branchStrukTelp = snapshot.fields['struk_telp'];
     _branchStrukFooter = snapshot.fields['struk_footer'];
   }
+
   void _restoreBranchBranding(SharedPreferences prefs) {
     final scope = _branding.scope;
     if (scope == null || _branding.snapshot != null) return;
-    final saved = BranchReceiptSnapshot.decode(prefs.getString(scope.cacheKey), scope);
-    if (saved != null && _branding.accept(_branding.ticket, saved)) _applyBranding(saved);
+    final saved =
+        BranchReceiptSnapshot.decode(prefs.getString(scope.cacheKey), scope);
+    if (saved != null && _branding.accept(_branding.ticket, saved))
+      _applyBranding(saved);
   }
-  @override
-  void dispose() { _disposed = true; _loadEpoch++; _branding.clear(); super.dispose(); }
 
+  @override
+  void dispose() {
+    _disposed = true;
+    _loadEpoch++;
+    _branding.clear();
+    super.dispose();
+  }
 
   // ── Branch-level overrides (dari kolom branches di Supabase) ──────────────
   String? _branchStrukNama;
@@ -99,11 +131,11 @@ class SettingsProvider extends ChangeNotifier {
   String? _branchStrukFooter;
   bool _branchDiskonEnabled = false;
   String _branchDiskonLabel = 'Diskon';
-  String _branchDiskonTipe = 'persen';   // 'persen' | 'nominal'
+  String _branchDiskonTipe = 'persen'; // 'persen' | 'nominal'
   double _branchDiskonNilai = 0;
   DateTime? _branchDiskonDari;
   DateTime? _branchDiskonSampai;
-  int _branchRounding = 0;              // 0=off, 100, 500, 1000
+  int _branchRounding = 0; // 0=off, 100, 500, 1000
 
   bool get loaded => _loaded;
   bool get isLoaded => _loaded;
@@ -121,11 +153,11 @@ class SettingsProvider extends ChangeNotifier {
       double.tryParse(_settings['tax_percent']?.toString() ?? '10') ?? 10.0;
   bool get serviceChargeEnabled =>
       _settings['service_charge_enabled'] == 'true' ||
-          _settings['service_charge_enabled'] == true;
+      _settings['service_charge_enabled'] == true;
   double get serviceChargeAmount =>
       double.tryParse(
           _settings['service_charge_amount']?.toString() ?? '1000') ??
-          1000.0;
+      1000.0;
   bool get isDarkMode => _settings['dark_mode'] == '1';
   String get receiptWidth => _settings['receipt_width'] ?? '58';
   String get currencySymbol => _settings['currency_symbol'] ?? 'Rp';
@@ -136,8 +168,10 @@ class SettingsProvider extends ChangeNotifier {
   String get effectiveStoreName => _branchStrukNama?.isNotEmpty == true
       ? _branchStrukNama!
       : (_branding.scope?.branchId.isNotEmpty == true &&
-          _branding.snapshot == null && _activeBranchName.isNotEmpty)
-          ? _activeBranchName : storeName;
+              _branding.snapshot == null &&
+              _activeBranchName.isNotEmpty)
+          ? _activeBranchName
+          : storeName;
 
   /// Alamat di struk (per cabang)
   String get effectiveStoreAddress => _branchStrukAlamat?.isNotEmpty == true
@@ -145,9 +179,8 @@ class SettingsProvider extends ChangeNotifier {
       : storeAddress;
 
   /// Telepon di struk (per cabang)
-  String get effectiveStorePhone => _branchStrukTelp?.isNotEmpty == true
-      ? _branchStrukTelp!
-      : storePhone;
+  String get effectiveStorePhone =>
+      _branchStrukTelp?.isNotEmpty == true ? _branchStrukTelp! : storePhone;
 
   /// Footer struk (per cabang)
   String get effectiveReceiptFooter => _branchStrukFooter?.isNotEmpty == true
@@ -182,8 +215,10 @@ class SettingsProvider extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     if (!_prepareScope(prefs)) return;
     final key = '$_identityKey:$_identityRevision:$localOnly';
-    return _settingsReads.run(key, () => _loadForEmail(_currentEmail, localOnly: localOnly));
+    return _settingsReads.run(
+        key, () => _loadForEmail(_currentEmail, localOnly: localOnly));
   }
+
   Future<void> reloadForCurrentUser() => loadSettings();
 
   Future<void> _loadForEmail(String email, {bool localOnly = false}) async {
@@ -232,7 +267,9 @@ class SettingsProvider extends ChangeNotifier {
     if (!_current(ticket, identity, scopePrefs)) return;
     final saved = cachePrefs.getString(cacheKey);
     if (saved != null) {
-      try { _settings.addAll(Map<String, String>.from(jsonDecode(saved) as Map)); } catch (_) {}
+      try {
+        _settings.addAll(Map<String, String>.from(jsonDecode(saved) as Map));
+      } catch (_) {}
     }
     _restoreBranchBranding(cachePrefs);
     _loaded = true;
@@ -258,23 +295,26 @@ class SettingsProvider extends ChangeNotifier {
             _settings['store_address'] = res['address'] as String;
           if ((res['phone'] as String?)?.isNotEmpty == true)
             _settings['store_phone'] = res['phone'] as String;
-          _settings['logo_url'] = res['logo_url'] is String ? (res['logo_url'] as String).trim() : '';
+          _settings['logo_url'] = res['logo_url'] is String
+              ? (res['logo_url'] as String).trim()
+              : '';
           _settings['tax_enabled'] =
-          (res['tax_enabled'] == true || res['tax_enabled'] == 'true')
-              ? 'true'
-              : 'false';
+              (res['tax_enabled'] == true || res['tax_enabled'] == 'true')
+                  ? 'true'
+                  : 'false';
           _settings['tax_percent'] = (res['tax_percent'] ?? 10).toString();
-          _settings['service_charge_enabled'] = (res['service_charge_enabled'] ==
-              true ||
-              res['service_charge_enabled'] == 'true')
-              ? 'true'
-              : 'false';
+          _settings['service_charge_enabled'] =
+              (res['service_charge_enabled'] == true ||
+                      res['service_charge_enabled'] == 'true')
+                  ? 'true'
+                  : 'false';
           _settings['service_charge_amount'] =
               (res['service_charge_amount'] ?? 1000).toString();
         }
       }
       ServiceHealth.instance.record('settings', null);
-    } catch (e) { ServiceHealth.log('settings',1,0,failureKind(e));
+    } catch (e) {
+      ServiceHealth.log('settings', 1, 0, failureKind(e));
     }
 
     if (!_current(ticket, identity, scopePrefs)) return;
@@ -286,8 +326,7 @@ class SettingsProvider extends ChangeNotifier {
       if (branchId.isNotEmpty) {
         await _loadBranchSettings(branchId);
       }
-    } catch (e) {
-    }
+    } catch (e) {}
 
     if (!_current(ticket, identity, scopePrefs)) return;
     await cachePrefs.setString(cacheKey, jsonEncode(_settings));
@@ -304,44 +343,53 @@ class SettingsProvider extends ChangeNotifier {
 
   Future<void> _loadBranchSettings(String branchId) async {
     final prefs = await SharedPreferences.getInstance();
-    if (!_prepareScope(prefs) || branchId != prefs.getString(AppConstants.keyBranchId)) return;
+    if (!_prepareScope(prefs) ||
+        branchId != prefs.getString(AppConstants.keyBranchId)) return;
     _restoreBranchBranding(prefs);
     final scope = _branding.scope;
     if (scope == null || !scope.hasIdentity || branchId.isEmpty) return;
     final ticket = _branding.ticket;
     final identity = _identityKey;
     return _branchReads.run('$identity:$_identityRevision',
-      () => _readBranchSettings(branchId, scope, ticket, identity));
+        () => _readBranchSettings(branchId, scope, ticket, identity));
   }
+
   Future<void> _readBranchSettings(String branchId, ReceiptBrandingScope scope,
       int ticket, String identity) async {
     try {
       final branchReader = _branchReader;
-      final res = branchReader != null ? await branchReader(branchId) :
-          await SupabaseConfig.client.rpc('get_branch_print_settings_by_id',
-            params: {'p_branch_id': branchId});
-      if (res is! Map || _disposed || !res.containsKey('logo_url') ||
-          BranchReceiptSnapshot.keys.any((key) => res[key] != null && res[key] is! String)) return;
+      final res = branchReader != null
+          ? await branchReader(branchId)
+          : await SupabaseConfig.client.rpc('get_branch_print_settings_by_id',
+              params: {'p_branch_id': branchId});
+      if (res is! Map ||
+          _disposed ||
+          !res.containsKey('logo_url') ||
+          BranchReceiptSnapshot.keys
+              .any((key) => res[key] != null && res[key] is! String)) return;
       final latestPrefs = await SharedPreferences.getInstance();
-      if (identity != _identityKey || identity != _keyFor(latestPrefs) ||
+      if (identity != _identityKey ||
+          identity != _keyFor(latestPrefs) ||
           !_authMatches(latestPrefs)) return;
       final snapshot = BranchReceiptSnapshot(scope, res);
       if (!_branding.accept(ticket, snapshot)) return;
       _applyBranding(snapshot);
       await latestPrefs.setString(scope.cacheKey, snapshot.encode());
-      if (identity != _identityKey || identity != _keyFor(latestPrefs) ||
-          ticket != _branding.ticket || !_authMatches(latestPrefs)) return;
+      if (identity != _identityKey ||
+          identity != _keyFor(latestPrefs) ||
+          ticket != _branding.ticket ||
+          !_authMatches(latestPrefs)) return;
 
       // PPN & SC per cabang override global (kalau beda)
       final ppnEnabled = res['ppn_enabled'] as bool? ?? false;
       final ppnPersen = (res['ppn_persen'] as num?)?.toDouble() ?? 0;
       final scEnabled = res['sc_enabled'] as bool? ?? false;
       final scAmount = (res['sc_amount'] as num?)?.toDouble() ?? 0;
-      if (ppnPersen > 0 || ppnEnabled) {
+      {
         _settings['tax_enabled'] = ppnEnabled ? 'true' : 'false';
         _settings['tax_percent'] = ppnPersen.toString();
       }
-      if (scAmount > 0 || scEnabled) {
+      {
         _settings['service_charge_enabled'] = scEnabled ? 'true' : 'false';
         _settings['service_charge_amount'] = scAmount.toString();
       }
@@ -356,8 +404,7 @@ class SettingsProvider extends ChangeNotifier {
       _branchDiskonNilai = (res['diskon_nilai'] as num?)?.toDouble() ?? 0;
       _branchDiskonDari = _parseDate(res['diskon_berlaku_dari'] as String?);
       _branchDiskonSampai = _parseDate(res['diskon_berlaku_sampai'] as String?);
-    } catch (e) {
-    }
+    } catch (e) {}
   }
 
   DateTime? _parseDate(String? s) {

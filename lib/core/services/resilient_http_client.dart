@@ -25,13 +25,14 @@ class ResilientHttpClient extends http.BaseClient {
     Future<void> Function(Duration)? sleep,
     double Function()? random,
     this.diagnostic,
-  }) : assert(createClient == null || sharedClient == null),
-       deadline = deadline ?? const Duration(seconds: 5),
-       authenticationDeadline = authenticationDeadline ?? deadline ?? LoginTimeouts.request,
-       _shared = sharedClient ?? (createClient == null ? http.Client() : null),
-       createClient = createClient ?? http.Client.new,
-       sleep = sleep ?? Future<void>.delayed,
-       random = random ?? Random().nextDouble;
+  })  : assert(createClient == null || sharedClient == null),
+        deadline = deadline ?? const Duration(seconds: 5),
+        authenticationDeadline =
+            authenticationDeadline ?? deadline ?? LoginTimeouts.request,
+        _shared = sharedClient ?? (createClient == null ? http.Client() : null),
+        createClient = createClient ?? http.Client.new,
+        sleep = sleep ?? Future<void>.delayed,
+        random = random ?? Random().nextDouble;
 
   static const readRpcs = {
     'zela_member_lookup',
@@ -48,8 +49,13 @@ class ResilientHttpClient extends http.BaseClient {
     'get_restaurant_tables',
   };
   static const diagnosticTables = {
-    'menu_items', 'categories', 'owners', 'users', 'branches',
-    'subscriptions', 'wa_bot_tenants',
+    'menu_items',
+    'categories',
+    'owners',
+    'users',
+    'branches',
+    'subscriptions',
+    'wa_bot_tenants',
   };
   static bool safeRead(String method, Uri url) =>
       method == 'GET' ||
@@ -58,10 +64,20 @@ class ResilientHttpClient extends http.BaseClient {
           url.path.startsWith('/rest/v1/rpc/') &&
           readRpcs.contains(url.pathSegments.last));
 
+  // This mixed read/write RPC needs a longer budget, but must never enter
+  // readRpcs: a timeout during save/archive can hide a committed write.
+  static const tableRequestDeadline = Duration(seconds: 15);
+
   Duration deadlineFor(Uri url) =>
-      url.path.startsWith('/auth/v1/') ||
-          url.path == '/functions/v1/legacy-staff-login'
-      ? authenticationDeadline : deadline;
+      url.path == '/rest/v1/rpc/sync_qr_food_order_v1'
+          ? const Duration(seconds: 30)
+          : (url.path == '/rest/v1/rpc/app_restaurant_tables' ||
+                  url.path == '/rest/v1/rpc/app_qr_staff_change')
+              ? tableRequestDeadline
+              : url.path.startsWith('/auth/v1/') ||
+                      url.path == '/functions/v1/legacy-staff-login'
+                  ? authenticationDeadline
+                  : deadline;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -73,12 +89,12 @@ class ResilientHttpClient extends http.BaseClient {
     final stage = request.url.path.startsWith('/rest/v1/rpc/')
         ? 'rpc.${readRpcs.contains(request.url.pathSegments.last) ? request.url.pathSegments.last : 'write'}'
         : request.url.path.startsWith('/auth/')
-        ? 'auth'
-        : request.url.path.startsWith('/rest/v1/') &&
-              diagnosticTables.contains(request.url.pathSegments.last)
-        ? 'rest.${request.url.pathSegments.last}'
-        : 'rest';
-    for (var attempt = 1; ; attempt++) {
+            ? 'auth'
+            : request.url.path.startsWith('/rest/v1/') &&
+                    diagnosticTables.contains(request.url.pathSegments.last)
+                ? 'rest.${request.url.pathSegments.last}'
+                : 'rest';
+    for (var attempt = 1;; attempt++) {
       if (_closed) throw http.ClientException('Transport closed');
       final client = _shared ?? createClient();
       final abort = Completer<void>();
@@ -96,7 +112,8 @@ class ResilientHttpClient extends http.BaseClient {
         final response = await (() async {
           final streamed = await client.send(clone);
           return http.Response.fromStream(streamed);
-        })().timeout(requestDeadline);
+        })()
+            .timeout(requestDeadline);
         final bad = response.statusCode >= 500;
         diagnostic?.call(
           stage,
@@ -130,8 +147,8 @@ class ResilientHttpClient extends http.BaseClient {
       }
       await sleep(
         Duration(
-          milliseconds: (250 * pow(2, attempt - 1) * (0.75 + random() * 0.5))
-              .round(),
+          milliseconds:
+              (250 * pow(2, attempt - 1) * (0.75 + random() * 0.5)).round(),
         ),
       );
     }

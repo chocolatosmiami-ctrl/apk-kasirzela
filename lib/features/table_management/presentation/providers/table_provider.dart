@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/database/database_helper.dart';
@@ -24,9 +25,9 @@ class TableProvider extends ChangeNotifier {
     return ['Semua', ...zs];
   }
 
-  int get emptyCount    => _tables.where((t) => t.isEmpty).length;
+  int get emptyCount => _tables.where((t) => t.isEmpty).length;
   int get occupiedCount => _tables.where((t) => t.isOccupied).length;
-  int get billCount     => _tables.where((t) => t.needsBill).length;
+  int get billCount => _tables.where((t) => t.needsBill).length;
 
   void setZone(String z) {
     _selectedZone = z;
@@ -54,14 +55,20 @@ class TableProvider extends ChangeNotifier {
       var cloudLoaded = false;
       try {
         final remote = await SupabaseConfig.client.rpc('app_restaurant_tables',
-          params: {'p_branch_id': branchId}).timeout(const Duration(seconds: 10));
-        if (remote is! List) throw StateError('Respons daftar meja tidak valid');
+            params: {
+              'p_branch_id': branchId
+            }).timeout(const Duration(seconds: 18));
+        if (remote is! List)
+          throw StateError('Respons daftar meja tidak valid');
         for (final row in remote) {
           await _cacheRemote(Map<String, dynamic>.from(row as Map), branchId);
         }
         cloudLoaded = true;
       } catch (e) {
-        lastError = 'Daftar lokal ditampilkan. Gagal memuat meja server: $e';
+        debugPrint('Table catalog server load failed: $e');
+        lastError = e is TimeoutException
+            ? 'Koneksi ke server lambat. Daftar lokal ditampilkan; tekan Muat ulang untuk memperbarui meja.'
+            : 'Belum dapat memperbarui meja dari server. Daftar lokal ditampilkan; periksa koneksi lalu muat ulang.';
       }
       if (branchId != await _getBranchId()) return;
 
@@ -75,7 +82,8 @@ class TableProvider extends ChangeNotifier {
       );
       _tables = results.map((r) => TableModel.fromMap(r)).toList();
       if (!zones.contains(_selectedZone)) _selectedZone = 'Semua';
-      debugPrint('🪑 [TABLE] loaded ${_tables.length} meja untuk cabang=$branchId');
+      debugPrint(
+          '🪑 [TABLE] loaded ${_tables.length} meja untuk cabang=$branchId');
     } catch (e) {
       lastError = e.toString();
       debugPrint('🪑 [TABLE] loadTables error: $e');
@@ -88,56 +96,77 @@ class TableProvider extends ChangeNotifier {
   /// Cache metadata in place. Local IDs and held cart/status are preserved.
   Future<void> _cacheRemote(Map<String, dynamic> row, String branchId) async {
     await DatabaseHelper.instance.runTransaction((txn) async {
-      var local = await txn.query('tables', where: 'branch_id = ? AND server_id = ?',
-        whereArgs: [branchId, row['id']]);
+      var local = await txn.query('tables',
+          where: 'branch_id = ? AND server_id = ?',
+          whereArgs: [branchId, row['id']]);
       if (local.isEmpty) {
         local = await txn.query('tables',
-          where: '(branch_id = ? OR branch_id IS NULL) AND server_id IS NULL AND LOWER(TRIM(name)) = LOWER(TRIM(?))',
-          whereArgs: [branchId, row['name']], orderBy: 'branch_id IS NULL ASC, id ASC', limit: 1);
+            where:
+                '(branch_id = ? OR branch_id IS NULL) AND server_id IS NULL AND LOWER(TRIM(name)) = LOWER(TRIM(?))',
+            whereArgs: [branchId, row['name']],
+            orderBy: 'branch_id IS NULL ASC, id ASC',
+            limit: 1);
       }
       final metadata = <String, Object?>{
-        'server_id': row['id'], 'branch_id': branchId, 'name': row['name'],
-        'zone': row['zone'] ?? 'Dalam', 'capacity': row['capacity'] ?? 4,
+        'server_id': row['id'],
+        'branch_id': branchId,
+        'name': row['name'],
+        'zone': row['zone'] ?? 'Dalam',
+        'capacity': row['capacity'] ?? 4,
         'is_active': row['is_active'] == true ? 1 : 0,
       };
       if (local.isEmpty) {
         await txn.insert('tables', {...metadata, 'status': 'empty'});
       } else {
-        await txn.update('tables', metadata, where: 'id = ?', whereArgs: [local.first['id']]);
+        await txn.update('tables', metadata,
+            where: 'id = ?', whereArgs: [local.first['id']]);
       }
     });
   }
 
   Future<bool> addTable(TableModel table) async {
-    return saveTable(name: table.name, zone: table.zone, capacity: table.capacity);
+    return saveTable(
+        name: table.name, zone: table.zone, capacity: table.capacity);
   }
 
-  Future<bool> saveTable({TableModel? existing, required String name,
-      required String zone, required int capacity}) async {
+  Future<bool> saveTable(
+      {TableModel? existing,
+      required String name,
+      required String zone,
+      required int capacity}) async {
     lastError = null;
     try {
       final branchId = await _getBranchId();
       if (branchId.isEmpty) throw StateError('Pilih cabang terlebih dahulu.');
       if (SupabaseConfig.client.auth.currentSession == null) {
-        throw StateError('Login online terlebih dahulu untuk menyimpan meja ke server.');
+        throw StateError(
+            'Login online terlebih dahulu untuk menyimpan meja ke server.');
       }
       if (existing != null && existing.serverId == null) {
-        throw StateError('Muat ulang daftar meja dari server sebelum mengedit.');
+        throw StateError(
+            'Muat ulang daftar meja dari server sebelum mengedit.');
       }
       if (existing?.branchId != null && existing!.branchId != branchId) {
         throw StateError('Cabang berubah. Buka kembali daftar meja.');
       }
-      final result = await SupabaseConfig.client.rpc('app_restaurant_tables', params: {
-        'p_branch_id': branchId, 'p_action': 'save', 'p_id': existing?.serverId,
-        'p_name': name.trim(), 'p_zone': zone.trim(), 'p_capacity': capacity,
-      }).timeout(const Duration(seconds: 15));
-      if (result is! Map || result['id'] is! num) throw StateError('Server belum mengonfirmasi meja.');
+      final result =
+          await SupabaseConfig.client.rpc('app_restaurant_tables', params: {
+        'p_branch_id': branchId,
+        'p_action': 'save',
+        'p_id': existing?.serverId,
+        'p_name': name.trim(),
+        'p_zone': zone.trim(),
+        'p_capacity': capacity,
+      }).timeout(const Duration(seconds: 18));
+      if (result is! Map || result['id'] is! num)
+        throw StateError('Server belum mengonfirmasi meja.');
       // Persist first on server. A failed HTTP request must never report success.
       await _cacheRemote(Map<String, dynamic>.from(result), branchId);
       await loadTables();
       return true;
     } catch (e) {
-      lastError = 'Meja belum dikonfirmasi tersimpan di server. Muat ulang daftar sebelum mencoba lagi. $e';
+      lastError =
+          'Meja belum dikonfirmasi tersimpan di server. Muat ulang daftar sebelum mencoba lagi. $e';
       notifyListeners();
       return false;
     }
@@ -147,14 +176,19 @@ class TableProvider extends ChangeNotifier {
       {int? orderId, String? customerName}) async {
     try {
       final now = DateTime.now().toIso8601String();
-      await DatabaseHelper.instance.update('tables', {
-        'status': status.name,
-        'active_order_id': status == TableStatus.empty
-            ? null
-            : (orderId ?? table.activeOrderId),
-        'customer_name': status == TableStatus.empty ? null : customerName,
-        'occupied_at': status == TableStatus.occupied ? now : table.occupiedAt,
-      }, 'id = ?', [table.id]);
+      await DatabaseHelper.instance.update(
+          'tables',
+          {
+            'status': status.name,
+            'active_order_id': status == TableStatus.empty
+                ? null
+                : (orderId ?? table.activeOrderId),
+            'customer_name': status == TableStatus.empty ? null : customerName,
+            'occupied_at':
+                status == TableStatus.occupied ? now : table.occupiedAt,
+          },
+          'id = ?',
+          [table.id]);
       await loadTables();
       return true;
     } catch (e) {
@@ -165,12 +199,16 @@ class TableProvider extends ChangeNotifier {
 
   Future<bool> clearTable(int tableId) async {
     try {
-      await DatabaseHelper.instance.update('tables', {
-        'status': 'empty',
-        'active_order_id': null,
-        'customer_name': null,
-        'occupied_at': null,
-      }, 'id = ?', [tableId]);
+      await DatabaseHelper.instance.update(
+          'tables',
+          {
+            'status': 'empty',
+            'active_order_id': null,
+            'customer_name': null,
+            'occupied_at': null,
+          },
+          'id = ?',
+          [tableId]);
 
       // Meja sudah selesai (dibayar / tamu pergi) → hapus cart tersimpan
       // di Supabase (cloud), bukan lagi lokal — supaya konsisten dengan
@@ -228,7 +266,8 @@ class TableProvider extends ChangeNotifier {
         'p_table_id': fromTableId,
       });
 
-      debugPrint('🪑 [TABLE] cart dipindah dari meja $fromTableId ke $toTableId '
+      debugPrint(
+          '🪑 [TABLE] cart dipindah dari meja $fromTableId ke $toTableId '
           '(${items.length} item, Supabase)');
       return true;
     } catch (e) {
@@ -241,13 +280,18 @@ class TableProvider extends ChangeNotifier {
     try {
       final table = _tables.where((t) => t.id == id).firstOrNull;
       if (table == null || table.serverId == null || !table.isEmpty) {
-        throw StateError('Muat ulang daftar dan kosongkan meja terlebih dahulu.');
+        throw StateError(
+            'Muat ulang daftar dan kosongkan meja terlebih dahulu.');
       }
       final branchId = await _getBranchId();
-      final result = await SupabaseConfig.client.rpc('app_restaurant_tables', params: {
-        'p_branch_id': branchId, 'p_action': 'archive', 'p_id': table.serverId,
+      final result =
+          await SupabaseConfig.client.rpc('app_restaurant_tables', params: {
+        'p_branch_id': branchId,
+        'p_action': 'archive',
+        'p_id': table.serverId,
       }).timeout(const Duration(seconds: 15));
-      if (result is! Map || result['is_active'] != false) throw StateError('Server belum menghapus meja.');
+      if (result is! Map || result['is_active'] != false)
+        throw StateError('Server belum menghapus meja.');
       await _cacheRemote(Map<String, dynamic>.from(result), branchId);
       await loadTables();
       return true;

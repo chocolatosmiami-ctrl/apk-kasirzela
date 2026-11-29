@@ -20,6 +20,34 @@ Map<String, dynamic> branding(String? logo, String name) => {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('disabled zero branch fees replace previously enabled fees', () async {
+    SharedPreferences.setMockInitialValues({
+      AppConstants.keyUid: account,
+      AppConstants.keyOwnerId: owner,
+      AppConstants.keyBranchId: 'a',
+      AppConstants.keyEmail: 'same-user@example.invalid'
+    });
+    var enabled = true;
+    final provider = SettingsProvider(
+        branchReader: (_) async => {
+              ...branding(logoA, 'A'),
+              'ppn_enabled': enabled,
+              'ppn_persen': enabled ? 10 : 0,
+              'sc_enabled': enabled,
+              'sc_amount': enabled ? 1000 : 0
+            });
+    provider.bindAccount(account, owner);
+    await provider.loadBranchSettings('a');
+    expect(provider.serviceChargeEnabled, isTrue);
+    expect(provider.serviceChargeAmount, 1000);
+    enabled = false;
+    await provider.loadBranchSettings('a');
+    expect(provider.serviceChargeEnabled, isFalse);
+    expect(provider.serviceChargeAmount, 0);
+    expect(provider.taxEnabled, isFalse);
+    expect(provider.taxPercent, 0);
+    provider.dispose();
+  });
   late SharedPreferences prefs;
   setUp(() async {
     SharedPreferences.setMockInitialValues({

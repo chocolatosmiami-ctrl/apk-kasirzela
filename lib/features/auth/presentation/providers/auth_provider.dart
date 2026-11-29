@@ -1,4 +1,5 @@
 import '../../../../core/services/pin_secret.dart';
+import '../../../../core/services/order_push_access.dart';
 import '../../../../core/services/pin_attempt_limiter.dart';
 import '../../../../core/utils/app_constants.dart';
 import 'package:flutter/foundation.dart';
@@ -41,6 +42,7 @@ class AuthProvider extends ChangeNotifier {
 
   /// Open credential login without discarding the stored Auth session/outbox.
   void prepareForReauthentication() {
+    OrderPushAccess.ready = false;
     _sessionEpoch++;
     _sessionCheck = null;
     SupabaseAuthService.instance.invalidateSessionRead();
@@ -114,6 +116,7 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> _logoutOnce() async {
+    OrderPushAccess.ready = false;
     _sessionEpoch++;
     _sessionCheck = null;
     _currentUser = null;

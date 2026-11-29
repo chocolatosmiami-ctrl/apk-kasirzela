@@ -1,3 +1,6 @@
+import '../../../../core/services/checkout_pricing.dart';
+import '../../../../core/services/checkout_total.dart';
+import '../../../../core/services/member_promo.dart';
 import '../../../../core/services/checkout_member.dart';
 import '../../../../core/services/checkout_gate.dart';
 import '../../../../core/services/cart_session.dart';
@@ -224,8 +227,26 @@ class CashierProvider extends ChangeNotifier with SessionBoundCart {
   String get branchDiskonLabel => _branchDiskonLabel;
   bool get branchDiskonEnabled => _branchDiskonEnabled;
 
-  /// Total semua diskon (manual + branch)
-  double get totalDiscountAmount => discountAmount + branchDiscountAmount;
+  CheckoutMember? _promoMember;
+  void setPromoMember(CheckoutMember? member, {bool notify = true}) {
+    _promoMember = member;
+    if (notify) notifyListeners();
+  }
+
+  double get memberPromoPercent {
+    final scope = cartScope;
+    return scope != null &&
+            _promoMember?.matches(scope, cartSessionEpoch) == true
+        ? _promoMember?.promo?.activePercent ?? 0
+        : 0;
+  }
+
+  double get memberPromoAmount => memberPromoTopUp(
+      subtotal, discountAmount + branchDiscountAmount, memberPromoPercent);
+
+  /// Total discount is the greater of the normal discounts and the member offer.
+  double get totalDiscountAmount =>
+      discountAmount + branchDiscountAmount + memberPromoAmount;
 
   double get taxableAmount => subtotal - totalDiscountAmount;
   double get taxAmount => _taxEnabled ? taxableAmount * _taxPercent / 100 : 0;
@@ -234,7 +255,7 @@ class CashierProvider extends ChangeNotifier with SessionBoundCart {
   double get total {
     double raw = taxableAmount + taxAmount + serviceChargeAmount;
     if (_branchRounding > 0) {
-      raw = (raw / _branchRounding).ceil() * _branchRounding.toDouble();
+      raw = roundCheckoutAmount(raw, _branchRounding);
     }
     return raw;
   }
@@ -393,6 +414,7 @@ class CashierProvider extends ChangeNotifier with SessionBoundCart {
   }
 
   void clearCart({bool detachTable = false}) {
+    _promoMember = null;
     _qrBill = null;
     if (detachTable) {
       _currentTableId = null;
@@ -934,12 +956,60 @@ class CashierProvider extends ChangeNotifier with SessionBoundCart {
     }
   }
 
+  Future<CheckoutPricing> previewCheckoutPricing({String? promoCode}) async {
+    final scope = cartScope;
+    if (scope == null) throw StateError('Pilih cabang terlebih dahulu.');
+    final epoch = cartSessionEpoch;
+    var memberPercent = memberPromoPercent;
+    var existing = discountAmount + branchDiscountAmount;
+    double coupon = 0;
+    if (promoCode != null && promoCode.isNotEmpty) {
+      if (memberPercent > 0)
+        throw StateError(
+            'Kode promo tidak dapat digabung dengan Promo Member.');
+      final row = await SupabaseConfig.client
+          .from('promo_codes')
+          .select(
+              'kode,owner_id,branch_id,is_active,tipe,nilai,max_diskon,min_transaksi,berlaku_dari,berlaku_sampai,kuota,terpakai')
+          .eq('owner_id', scope.ownerId)
+          .eq('kode', promoCode.trim().toUpperCase())
+          .or('branch_id.is.null,branch_id.eq.${scope.branchId}')
+          .maybeSingle();
+      final prefs = await SharedPreferences.getInstance();
+      requireCurrentSession(scope, epoch, prefs);
+      if (row == null)
+        throw StateError('Kode promo tidak tersedia untuk cabang ini.');
+      final day = DateTime.now()
+          .toUtc()
+          .add(const Duration(hours: 7))
+          .toIso8601String()
+          .substring(0, 10);
+      memberPercent = memberPromoPercent;
+      existing = discountAmount + branchDiscountAmount;
+      if (memberPercent > 0)
+        throw StateError(
+            'Kode promo tidak dapat digabung dengan Promo Member.');
+      coupon = couponDiscountFor(
+          row, (subtotal - existing).clamp(0.0, subtotal).toDouble(), day);
+    }
+    return CheckoutPricing.calculate(
+        subtotal: subtotal,
+        existingDiscount: existing,
+        memberPercent: memberPercent,
+        taxPercent: _taxEnabled ? _taxPercent : 0,
+        service: serviceChargeAmount,
+        rounding: _branchRounding,
+        couponDiscount: coupon);
+  }
+
   // ── CHECKOUT NORMAL ───────────────────────────────────────────────────────
   Future<OrderModel?> checkout({
     required String paymentMethod,
     required double paidAmount,
     required String cashierId,
     CheckoutMember? member,
+    double? expectedTotal,
+    String? promoCode,
   }) async {
     if (_cartItems.isEmpty) {
       _lastCheckoutDiagnostic = CheckoutDiagnostic(
@@ -988,6 +1058,7 @@ class CashierProvider extends ChangeNotifier with SessionBoundCart {
       requireCurrentSession(scope, epoch, prefs);
       if (member != null && !member.matches(scope, epoch))
         throw StateError('Member harus diverifikasi pada sesi aktif.');
+      setPromoMember(member, notify: false);
       if (cashierId != scope.accountId ||
           SupabaseConfig.client.auth.currentUser?.id != scope.accountId) {
         throw StateError('Akun kasir telah berubah.');
@@ -1038,6 +1109,13 @@ class CashierProvider extends ChangeNotifier with SessionBoundCart {
         }
       }
 
+      stage = 'pricing_revalidation';
+      final pricing = await previewCheckoutPricing(promoCode: promoCode);
+      requireCurrentSession(scope, epoch, prefs);
+      requireUnchangedCheckoutTotal(pricing.total, expectedTotal);
+      if (paymentMethod == 'cash' && paidAmount < pricing.total) {
+        throw StateError('Jumlah pembayaran kurang dari total terbaru.');
+      }
       final nowLocal = DateTime.now();
       final offset = nowLocal.timeZoneOffset;
       final sign = offset.isNegative ? '-' : '+';
@@ -1048,17 +1126,17 @@ class CashierProvider extends ChangeNotifier with SessionBoundCart {
           AppUtils.generateOrderNumber();
       savedOrderNumber = orderNumber;
       final change = paymentMethod == 'cash'
-          ? (paidAmount - total).clamp(0.0, double.infinity)
+          ? (paidAmount - pricing.total).clamp(0.0, double.infinity)
           : 0.0;
 
       // Snapshot semua nilai sebelum clearCart
       requireCurrentSession(scope, epoch, prefs);
       final cartSnapshot = List<CartItem>.from(_cartItems);
-      final subtotalSnapshot = subtotal;
-      final totalDiscountSnapshot = totalDiscountAmount; // manual + branch
-      final taxAmountSnapshot = taxAmount;
-      final serviceChargeSnapshot = serviceChargeAmount;
-      final totalSnapshot = total;
+      final subtotalSnapshot = pricing.subtotal;
+      final totalDiscountSnapshot = pricing.discount;
+      final taxAmountSnapshot = pricing.tax;
+      final serviceChargeSnapshot = pricing.service;
+      final totalSnapshot = pricing.total;
 
       final todayStr = nowLocal.toIso8601String().substring(0, 10);
       final db = DatabaseHelper.instance;
@@ -1091,8 +1169,13 @@ class CashierProvider extends ChangeNotifier with SessionBoundCart {
         'order_type': _orderType,
         'status': 'paid',
         'subtotal': subtotalSnapshot,
-        'discount_type': _discountType,
-        'discount_value': _discountValue,
+        'discount_type': pricing.usesCoupon
+            ? 'promo_code'
+            : pricing.usesMemberPromo
+                ? 'member_percent'
+                : _discountType,
+        'discount_value':
+            pricing.usesMemberPromo ? pricing.memberPercent : _discountValue,
         // total discount = manual + branch (grand opening, dll)
         'discount_amount': totalDiscountSnapshot,
         'tax_percent': _taxEnabled ? _taxPercent : 0.0,
@@ -1278,17 +1361,28 @@ class CashierProvider extends ChangeNotifier with SessionBoundCart {
       final result = OrderModel.fromMap(resultMap, items: savedItems);
 
       stage = 'after_local_save';
+      final qrVisitForReceipt = _qrBill?['visit_id']?.toString();
       if (isCurrentSession(scope, epoch, prefs)) clearCart(detachTable: true);
       notifyListeners();
 
       debugPrint(
           'checkout: ✅ SQLite OK orderId=$orderId total=${result.total} discount=${result.discountAmount}');
 
-      OfflineOrderSyncService.instance.kick();
+      if (qrVisitForReceipt != null) {
+        try {
+          await OfflineOrderSyncService.instance.syncQrVisit(qrVisitForReceipt);
+        } catch (_) {
+          /* Receipt remains durable; visible sync status offers recovery. */
+        }
+      } else {
+        OfflineOrderSyncService.instance.kick();
+      }
 
       return result;
     } on MenuStockHabisException {
       if (requestEpoch != cartSessionEpoch) return null;
+      rethrow;
+    } on CheckoutTotalChanged {
       rethrow;
     } catch (e, stackTrace) {
       await _captureCheckoutDiagnostic(e, stage,
