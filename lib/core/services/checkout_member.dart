@@ -9,13 +9,14 @@ class CheckoutMember {
   final int epoch;
   final String customerId, number, name;
   final num? points;
+  final Map<String, dynamic> loyalty;
   const CheckoutMember(
       {required this.scope,
       required this.epoch,
       required this.customerId,
       required this.number,
       required this.name,
-      this.points});
+      this.points, this.loyalty = const {}});
 
   bool matches(CartScope current, int currentEpoch) =>
       identical(scope, current) && epoch == currentEpoch;
@@ -133,7 +134,8 @@ class CheckoutMemberController extends ChangeNotifier {
           customerId: id,
           number: number,
           name: row['nama'] as String,
-          points: points is num && points.isFinite ? points : null);
+          points: points is num && points.isFinite ? points : null,
+          loyalty: row['loyalty'] is Map ? Map<String,dynamic>.from(row['loyalty']) : const {});
     } catch (e) {
       if (!current()) return;
       error = e is PostgrestException && e.code == '22023'

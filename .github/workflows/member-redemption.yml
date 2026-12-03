@@ -1,0 +1,31 @@
+name: Verify and build member redemption
+on:
+  push:
+    branches: [feat/member-redemption]
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install pinned Flutter
+        run: |
+          git init "$RUNNER_TEMP/flutter"
+          git -C "$RUNNER_TEMP/flutter" remote add origin https://github.com/flutter/flutter.git
+          git -C "$RUNNER_TEMP/flutter" fetch --depth=1 origin ff37bef603469fb030f2b72995ab929ccfc227f0
+          git -C "$RUNNER_TEMP/flutter" checkout --detach FETCH_HEAD
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --no-fatal-infos --no-fatal-warnings lib/core/services/member_redemption.dart lib/core/services/checkout_member.dart lib/features/cashier/presentation/screens/checkout_screen.dart
+      - run: flutter test test/member_redemption_test.dart test/checkout_member_test.dart
+      - run: flutter build apk --debug --build-name=1.0.4 --build-number=5 --dart-define-from-file=config/backend-public.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kasir-zela-member-redemption
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 7

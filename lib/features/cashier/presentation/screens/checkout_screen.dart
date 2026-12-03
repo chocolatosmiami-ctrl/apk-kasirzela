@@ -1,3 +1,4 @@
+import '../../../../core/services/member_redemption.dart';
 import '../../../../core/services/checkout_member.dart';
 import '../../../../core/widgets/checkout_member_field.dart';
 import '../widgets/checkout_failure_dialog.dart';
@@ -30,7 +31,26 @@ class CheckoutScreen extends StatefulWidget {
 
 class _CheckoutScreenState extends State<CheckoutScreen> {
   late final CheckoutMemberController _member;
-  void _memberChanged() { if (mounted) setState(() {}); }
+  bool _usePoints = false;
+  bool _pendingPointsPayment = false;
+  void _memberChanged() { if (mounted) setState(() { _usePoints = false; }); }
+  int get _pointsToUse {
+    final m = _member.selected;
+    if (_promoDiscount > 0) return 0;
+    if (m == null || m.loyalty['redemption_enabled'] != true) return 0;
+    return redeemablePoints(m.points ?? 0, _totalAmount,
+      (m.loyalty['redeem_value'] as num?) ?? 0,
+      (m.loyalty['min_redeem'] as num?)?.toInt() ?? 20,
+      (m.loyalty['max_redeem_percent'] as num?) ?? 20);
+  }
+  double get _pointDiscount => _usePoints ? _pointsToUse * ((_member.selected?.loyalty['redeem_value'] as num?)?.toDouble() ?? 0) : 0;
+  double get _amountDue => _totalAmount - _pointDiscount;
+  Future<void> _loadPendingPointsPayment() async {
+    final scope = context.read<CashierProvider>().cartScope;
+    if (scope == null) return;
+    final pending = await MemberRedemption.hasPending(scope.accountId, scope.branchId);
+    if (mounted) setState(() => _pendingPointsPayment = pending);
+  }
   String _paymentMethod = 'cash';
   final _paidCtrl = TextEditingController();
   final _promoCtrl = TextEditingController();
@@ -55,6 +75,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final cashier = context.read<CashierProvider>();
     _member = CheckoutMemberController(cart: cashier)..addListener(_memberChanged);
     _totalAmount = cashier.total;
+    _loadPendingPointsPayment();
     _cartSnapshot = List<CartItem>.from(cashier.cartItems);
     _orderType = cashier.orderType;
     _tableNumber = cashier.tableNumber;
@@ -77,16 +98,16 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     return double.tryParse(text) ?? 0;
   }
 
-  double get _change => (_paidAmount - _totalAmount).clamp(0, double.infinity);
+  double get _change => (_paidAmount - _amountDue).clamp(0, double.infinity);
 
   bool get _canPay {
     if (!_member.ready || _totalAmount <= 0) return false;
-    if (_paymentMethod == 'cash') return _paidAmount >= _totalAmount;
+    if (_paymentMethod == 'cash') return _paidAmount >= _amountDue;
     return true; // QRIS, Transfer, Card - always can pay
   }
 
   Future<void> _processPayment() async {
-    if (_isProcessing || !_member.ready) return;
+    if (_isProcessing || (!_pendingPointsPayment && !_member.ready)) return;
     // Lock before the first await (balance/grace checks also perform network IO).
     setState(() => _isProcessing = true);
     try {
@@ -97,12 +118,18 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           CheckoutDiagnostic.fromError(e, stage: 'payment_precheck'));
       }
     } finally {
-      if (mounted) setState(() => _isProcessing = false);
+      if (mounted) { setState(() => _isProcessing = false); await _loadPendingPointsPayment(); }
     }
   }
 
   Future<void> _processPaymentOnce(CheckoutMember? member) async {
 
+    if (_pendingPointsPayment) {
+      final scope = context.read<CashierProvider>().cartScope!;
+      final receipt = await MemberRedemption.pay({'account_id': scope.accountId, 'branch_id': scope.branchId});
+      if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => ReceiptScreen(order: receipt)));
+      return;
+    }
     // ── Cek saldo minimum (online guard) ───────────────
     final subProv = context.read<SubscriptionProvider>();
 
@@ -244,9 +271,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       _showSnack('Keranjang kosong!', isError: true);
       return;
     }
-    if (_paymentMethod == 'cash' && _paidAmount < _totalAmount) {
+    if (_paymentMethod == 'cash' && _paidAmount < _amountDue) {
       _showSnack(
-        'Uang kurang Rp ${AppUtils.formatCurrency(_totalAmount - _paidAmount)}',
+        'Uang kurang Rp ${AppUtils.formatCurrency(_amountDue - _paidAmount)}',
         isError: true,
       );
       return;
@@ -259,14 +286,41 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       final cashier = context.read<CashierProvider>();
       final auth = context.read<AuthProvider>();
       final String cashierId = auth.currentUser?.authId ?? '';
-      final paidAmount = _paymentMethod == 'cash' ? _paidAmount : _totalAmount;
+      final paidAmount = _paymentMethod == 'cash' ? _paidAmount : _amountDue;
 
-      final order = await cashier.checkout(
+      final OrderModel? order;
+      if (_usePoints && _pointsToUse > 0 && member != null) {
+        final scope = cashier.cartScope!;
+        final epoch = cashier.cartSessionEpoch;
+        final before = cashier.subtotal - cashier.totalDiscountAmount + cashier.taxAmount + cashier.serviceChargeAmount;
+        // Point payments use exact rupiah arithmetic; no branch rounding delta.
+        final amount = before - _pointDiscount;
+        if ((before - _totalAmount).abs() > 1) throw StateError('Matikan pembulatan cabang sebelum memakai poin.');
+        final now = DateTime.now().toUtc().toIso8601String();
+        order = await MemberRedemption.pay({
+          'version': 1, 'account_id': scope.accountId, 'branch_id': scope.branchId,
+          'order_number': 'PT-${DateTime.now().microsecondsSinceEpoch}', 'created_at': now,
+          'order_type': cashier.orderType, ...member.toPayload(),
+          'subtotal': cashier.subtotal, 'discount': cashier.totalDiscountAmount + _pointDiscount,
+          'tax': cashier.taxAmount, 'service_charge_amount': cashier.serviceChargeAmount,
+          'total': amount, 'payment_method': _paymentMethod, 'paid_amount': paidAmount,
+          'change_amount': _paymentMethod == 'cash' ? (paidAmount - amount).clamp(0, double.infinity) : 0,
+          'redeem_points': _pointsToUse, 'redeem_discount': _pointDiscount,
+          'notes': 'Tukar $_pointsToUse poin: ${AppUtils.formatCurrency(_pointDiscount)}',
+          'items': _cartSnapshot.map((i) => <String,dynamic>{
+            'local_menu_id': i.menuItem.id, 'item_name': i.menuItem.name, 'quantity': i.qty,
+            'price': i.menuItem.price, 'subtotal': i.subtotal, 'unit': i.menuItem.unit, 'note': i.note,
+          }).toList(),
+        });
+        if (identical(scope, cashier.cartScope) && epoch == cashier.cartSessionEpoch) cashier.clearCart(detachTable: true);
+      } else {
+      order = await cashier.checkout(
         paymentMethod: _paymentMethod,
         paidAmount: paidAmount,
         cashierId: cashierId,
         member: member,
       );
+      }
       savedReceipt = order;
 
       if (!mounted) return;
@@ -674,7 +728,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                               ),
                             ),
                             Text(
-                              AppUtils.formatCurrency(_totalAmount),
+                              AppUtils.formatCurrency(_amountDue),
                               style: const TextStyle(
                                 fontWeight: FontWeight.w900,
                                 fontSize: 22,
@@ -691,6 +745,23 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               const SizedBox(height: 12),
 
               CheckoutMemberField(controller: _member, enabled: !_isProcessing),
+              if (_pendingPointsPayment)
+                FilledButton(onPressed: _isProcessing ? null : _processPayment,
+                  child: const Text('Pulihkan pembayaran poin tertunda')),
+              if (_member.selected != null && !_pendingPointsPayment)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Tukar poin'),
+                  subtitle: Text(_pointsToUse > 0
+                    ? '$_pointsToUse poin = ${AppUtils.formatCurrency(_pointsToUse * ((_member.selected!.loyalty['redeem_value'] as num?) ?? 0))}. Maksimal 20% tagihan. Wajib online.'
+                    : 'Minimal 20 poin dan belanja Rp10.000. Saldo atau batas tagihan belum cukup.'),
+                  value: _usePoints,
+                  onChanged: _isProcessing || _pointsToUse == 0 ? null : (v) => setState(() {
+                    _usePoints = v ?? false;
+                    _paidCtrl.text = _amountDue.toStringAsFixed(0);
+                  }),
+                ),
+              if (_usePoints) Text('Setelah tukar poin: ${AppUtils.formatCurrency(_amountDue)}', style: const TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 12),
 
               // ── Kode Promo ─────────────────────────────────────
@@ -973,12 +1044,12 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: _paidAmount >= _totalAmount
+                    color: _paidAmount >= _amountDue
                         ? AppTheme.primarySurface
                         : AppTheme.dangerSurface,
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                      color: _paidAmount >= _totalAmount
+                      color: _paidAmount >= _amountDue
                           ? AppTheme.primary
                           : AppTheme.danger!,
                     ),
@@ -989,23 +1060,23 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       Row(
                         children: [
                           Icon(
-                            _paidAmount >= _totalAmount
+                            _paidAmount >= _amountDue
                                 ? Icons.check_circle
                                 : Icons.warning_amber_rounded,
-                            color: _paidAmount >= _totalAmount
+                            color: _paidAmount >= _amountDue
                                 ? AppTheme.primary
                                 : AppTheme.danger,
                             size: 20,
                           ),
                           const SizedBox(width: 8),
                           Text(
-                            _paidAmount >= _totalAmount
+                            _paidAmount >= _amountDue
                                 ? 'Kembalian'
                                 : 'Kurang',
                             style: TextStyle(
                               fontWeight: FontWeight.w700,
                               fontSize: 15,
-                              color: _paidAmount >= _totalAmount
+                              color: _paidAmount >= _amountDue
                                   ? AppTheme.primary
                                   : AppTheme.danger,
                             ),
@@ -1014,12 +1085,12 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       ),
                       Text(
                         AppUtils.formatCurrency(
-                          (_paidAmount - _totalAmount).abs(),
+                          (_paidAmount - _amountDue).abs(),
                         ),
                         style: TextStyle(
                           fontWeight: FontWeight.w700,
                           fontSize: 20,
-                          color: _paidAmount >= _totalAmount
+                          color: _paidAmount >= _amountDue
                               ? AppTheme.primary
                               : AppTheme.danger,
                         ),
@@ -1044,7 +1115,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          'Tagihan: ${AppUtils.formatCurrency(_totalAmount)}\n'
+                          'Tagihan: ${AppUtils.formatCurrency(_amountDue)}\n'
                           'Metode: ${AppUtils.getPaymentMethodLabel(_paymentMethod)}\n'
                           'Pastikan pembayaran sudah diterima sebelum konfirmasi.',
                           style: const TextStyle(fontSize: 14),
@@ -1073,7 +1144,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Text(
-                    '⚠️ Uang kurang ${AppUtils.formatCurrency(_totalAmount - _paidAmount)}',
+                    '⚠️ Uang kurang ${AppUtils.formatCurrency(_amountDue - _paidAmount)}',
                     style: const TextStyle(color: AppTheme.danger, fontSize: 14),
                     textAlign: TextAlign.center,
                   ),
@@ -1121,7 +1192,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                         )
                       : Text(
                           _canPay
-                              ? '✅  Konfirmasi Bayar  ${AppUtils.formatCurrency(_totalAmount)}'
+                              ? '✅  Konfirmasi Bayar  ${AppUtils.formatCurrency(_amountDue)}'
                               : 'Lengkapi pembayaran dulu',
                           style: const TextStyle(
                             color: AppTheme.onAction,
@@ -1175,9 +1246,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   }
 
   List<double> _quickAmounts() {
-    final List<double> amounts = [_totalAmount];
+    final List<double> amounts = [_amountDue];
     for (final rv in [5000, 10000, 20000, 50000, 100000, 200000]) {
-      final rounded = (_totalAmount / rv).ceil() * rv.toDouble();
+      final rounded = (_amountDue / rv).ceil() * rv.toDouble();
       if (!amounts.contains(rounded) && amounts.length < 5) {
         amounts.add(rounded);
       }
