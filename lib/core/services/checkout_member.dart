@@ -16,7 +16,8 @@ class CheckoutMember {
       required this.customerId,
       required this.number,
       required this.name,
-      this.points, this.loyalty = const {}});
+      this.points,
+      this.loyalty = const {}});
 
   bool matches(CartScope current, int currentEpoch) =>
       identical(scope, current) && epoch == currentEpoch;
@@ -135,7 +136,9 @@ class CheckoutMemberController extends ChangeNotifier {
           number: number,
           name: row['nama'] as String,
           points: points is num && points.isFinite ? points : null,
-          loyalty: row['loyalty'] is Map ? Map<String,dynamic>.from(row['loyalty']) : const {});
+          loyalty: row['loyalty'] is Map
+              ? Map<String, dynamic>.from(row['loyalty'])
+              : const {});
     } catch (e) {
       if (!current()) return;
       error = e is PostgrestException && e.code == '22023'
