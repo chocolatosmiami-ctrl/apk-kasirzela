@@ -352,6 +352,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           'items': _cartSnapshot
               .map((i) => <String, dynamic>{
                     'local_menu_id': i.menuItem.id,
+                  'has_stock': i.menuItem.hasStock,
                     'item_name': i.menuItem.name,
                     'quantity': i.qty,
                     'price': i.menuItem.price,
@@ -404,7 +405,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         if (!mounted) return;
         Navigator.pushReplacement(
           context,
-          MaterialPageRoute(builder: (_) => ReceiptScreen(order: order)),
+          MaterialPageRoute(builder: (_) => ReceiptScreen(order: order!)),
         );
       } else {
         await showCheckoutFailureDialog(
@@ -811,7 +812,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Tukar poin'),
                   subtitle: Text(_pointsToUse > 0
-                      ? '$_pointsToUse poin = ${AppUtils.formatCurrency(_pointsToUse * ((_member.selected!.loyalty['redeem_value'] as num?) ?? 0))}. Maksimal 20% tagihan. Wajib online.'
+                      ? '$_pointsToUse poin = ${AppUtils.formatCurrency(_pointsToUse * ((_member.selected!.loyalty['redeem_value'] as num?)?.toDouble() ?? 0))}. Maksimal 20% tagihan. Wajib online.'
                       : 'Minimal 20 poin dan belanja Rp10.000. Saldo atau batas tagihan belum cukup.'),
                   value: _usePoints,
                   onChanged: _isProcessing || _pointsToUse == 0

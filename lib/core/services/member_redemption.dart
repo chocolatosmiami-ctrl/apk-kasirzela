@@ -102,6 +102,9 @@ class MemberRedemption {
             'subtotal': item['subtotal'],
             'note': item['note'],
           });
+          if (item['has_stock'] == true && item['local_menu_id'] != null) {
+            await txn.rawUpdate('UPDATE menu_items SET stock = MAX(0, stock - ?) WHERE id = ? AND (branch_id = ? OR branch_id IS NULL)', [item['quantity'], item['local_menu_id'], branch]);
+          }
         }
       });
       // Keep intent if local mirroring fails; the next attempt uses the same key.
