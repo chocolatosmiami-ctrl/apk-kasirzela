@@ -26,6 +26,10 @@ class MemberRedemption {
       final payload = pending == null
           ? proposed
           : Map<String, dynamic>.from(jsonDecode(pending) as Map);
+      if (pending != null && proposed['order_number'] != null &&
+          proposed['order_number'] != payload['order_number']) {
+        throw StateError('Ada pembayaran poin tertunda. Gunakan Pulihkan pembayaran sebelum membuat transaksi baru.');
+      }
       if (SupabaseConfig.client.auth.currentUser?.id != account ||
           payload['account_id'] != account ||
           payload['branch_id'] != branch) {
